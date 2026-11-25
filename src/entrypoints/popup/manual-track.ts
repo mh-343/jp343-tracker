@@ -2,6 +2,7 @@ import type { TrackingSession, ActiveTabInfo, ActivityType } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import type { createPlayerCard } from './player-card';
 import { PLATFORM_LABELS } from '../../lib/platform-labels';
+import { isImeComposing } from '../../lib/ime';
 
 const DEBUG_MODE = import.meta.env.DEV;
 const log = DEBUG_MODE ? console.log.bind(console) : (..._args: unknown[]) => {};
@@ -34,6 +35,9 @@ export function createManualTrack(options: ManualTrackOptions): {
   const { elements, playerCard, getCurrentSession, loadAndApplySettings, fetchCurrentState, showToast } = options;
   let activeTabInfo: ActiveTabInfo | null = null;
   let lastLoadedDomain = '';
+  let titlePrefilled = false;
+  let typeChosen = false;
+  let starting = false;
 
   async function loadActiveTabInfo(): Promise<void> {
     try {
@@ -67,8 +71,11 @@ export function createManualTrack(options: ManualTrackOptions): {
       elements.noSession.style.display = 'none';
       elements.manualTrackMode.style.display = 'block';
       elements.currentDomain.textContent = activeTabInfo.domain;
-      elements.manualTitle.value = activeTabInfo.title;
-      elements.manualTitle.placeholder = activeTabInfo.title;
+      if (!titlePrefilled) {
+        titlePrefilled = true;
+        elements.manualTitle.value = activeTabInfo.title;
+        elements.manualTitle.placeholder = activeTabInfo.title;
+      }
       if (lastLoadedDomain !== activeTabInfo.domain) {
         lastLoadedDomain = activeTabInfo.domain;
         loadActivityTypePreference(activeTabInfo.domain);
@@ -97,9 +104,9 @@ export function createManualTrack(options: ManualTrackOptions): {
     try {
       const result = await browser.storage.local.get(STORAGE_KEYS.ACTIVITY_PREFS);
       const prefs = result[STORAGE_KEYS.ACTIVITY_PREFS] as Record<string, ActivityType> | undefined;
-      elements.activityTypeSelect.value = prefs?.[domain] ?? 'watching';
+      if (!typeChosen) elements.activityTypeSelect.value = prefs?.[domain] ?? 'watching';
     } catch {
-      elements.activityTypeSelect.value = 'watching';
+      if (!typeChosen) elements.activityTypeSelect.value = 'watching';
     }
   }
 
@@ -112,8 +119,21 @@ export function createManualTrack(options: ManualTrackOptions): {
     } catch { /* non-critical */ }
   }
 
-  elements.btnStartManual.addEventListener('click', async () => {
+  elements.activityTypeSelect.addEventListener('change', () => {
+    typeChosen = true;
     if (!activeTabInfo) return;
+    void saveActivityTypePreference(activeTabInfo.domain, elements.activityTypeSelect.value as ActivityType);
+  });
+
+  elements.manualTitle.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || isImeComposing(e)) return;
+    e.preventDefault();
+    elements.btnStartManual.click();
+  });
+
+  elements.btnStartManual.addEventListener('click', async () => {
+    if (!activeTabInfo || starting) return;
+    starting = true;
 
     const title = elements.manualTitle.value.trim() || activeTabInfo.title;
     const activityType = elements.activityTypeSelect.value as ActivityType;
@@ -138,6 +158,8 @@ export function createManualTrack(options: ManualTrackOptions): {
     } catch (error) {
       log('[JP343 Popup] Error:', error);
       showToast('Could not start tracking', 'warning');
+    } finally {
+      starting = false;
     }
   });
 

@@ -1,4 +1,5 @@
 import type { TrackingSession } from '../../types';
+import { isImeComposing } from '../../lib/ime';
 
 const DEBUG_MODE = import.meta.env.DEV;
 const log = DEBUG_MODE ? console.log.bind(console) : (..._args: unknown[]) => {};
@@ -81,6 +82,7 @@ export function initTitleEdit(options: TitleEditOptions): void {
 
     input.addEventListener('blur', saveEdit);
     input.addEventListener('keydown', (e) => {
+      if (isImeComposing(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         saveEdit();

@@ -2,6 +2,7 @@ import type { PendingEntry, Platform } from '../../types';
 import { formatDuration, formatSessionStart, earliestIsoDate, getLocalDateString, isValidImageUrl } from '../../lib/format-utils';
 import { attentionMinutes, passiveShare } from '../../lib/attention';
 import { platformLabel } from '../../lib/platform-labels';
+import { isImeComposing } from '../../lib/ime';
 
 export interface PendingListDeps {
   listEl: HTMLElement;
@@ -151,6 +152,7 @@ function attachGroupRename(titleRow: HTMLElement, titleSpan: HTMLElement, entry:
     };
     input.addEventListener('blur', () => { void save(); });
     input.addEventListener('keydown', (ev) => {
+      if (isImeComposing(ev)) return;
       if (ev.key === 'Enter') { ev.preventDefault(); void save(); }
       if (ev.key === 'Escape') { input.value = previousTitle; finish(); }
     });

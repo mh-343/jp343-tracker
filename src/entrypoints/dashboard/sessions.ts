@@ -9,6 +9,7 @@ import type { ServerSession } from './api';
 import { getDayStartHour, isAttentionDisplayEnabled } from './stats';
 import { groupPendingEntries, groupServerSessions, serverSessionShare, type AttentionAggregate, type ServerSessionGroup } from './attention-groups';
 import { attentionMinutes, hasAttentionCounters, passiveShare } from '../../lib/attention';
+import { isImeComposing } from '../../lib/ime';
 import { setText, renderHeroTime, readCachedServerStats } from './stats';
 import { showStatus as showBulkStatus } from './settings-helpers';
 
@@ -163,6 +164,7 @@ function attachSeriesRename(
     };
     input.addEventListener('blur', () => { void save(); });
     input.addEventListener('keydown', (ev) => {
+      if (isImeComposing(ev)) return;
       if (ev.key === 'Enter') { ev.preventDefault(); void save(); }
       if (ev.key === 'Escape') { input.value = previousTitle; finish(); }
     });
