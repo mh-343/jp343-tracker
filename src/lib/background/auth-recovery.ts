@@ -90,8 +90,9 @@ async function recoverAuth(userState: JP343UserState): Promise<AuthRecoveryResul
     } finally {
       clearTimeout(timeout);
     }
-    if (!resp.ok) return { status: 'transient', userState: null };
     text = await resp.text();
+    if (text.trim() === '0') return { status: 'expired', userState: null };
+    if (!resp.ok) return { status: 'transient', userState: null };
   } catch {
     return { status: 'transient', userState: null };
   }
