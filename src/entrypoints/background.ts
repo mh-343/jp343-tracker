@@ -266,6 +266,13 @@ export default defineBackground(() => {
         log('[JP343] Enabled default platforms for existing install');
       }
 
+      if (!raw.attentionVisibleActiveMigrated) {
+        raw.attentionVisibleActive = true;
+        raw.attentionVisibleActiveMigrated = true;
+        await browser.storage.local.set({ [STORAGE_KEYS.SETTINGS]: raw });
+        log('[JP343] Visible-without-focus counts active');
+      }
+
       let migrated = false;
 
       // Normalize @handle → UC-ID within each list

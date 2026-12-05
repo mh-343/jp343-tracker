@@ -85,6 +85,8 @@ export async function handleSettingsMessage(
         delete (newSettings as Record<string, unknown>).blockedChannels;
         delete (newSettings as Record<string, unknown>).whitelistedChannels;
         newSettings.attentionPreference = prev.attentionPreference;
+        newSettings.attentionVisibleActive = prev.attentionVisibleActive;
+        newSettings.attentionVisibleActiveMigrated = prev.attentionVisibleActiveMigrated;
         await context.saveSettings(newSettings);
         const running = tracker.getCurrentSession();
         if (running && isPlatformDisabled(newSettings, running.platform)) {

@@ -267,8 +267,9 @@ export interface ExtensionSettings {
   difficultyContribEnabled?: boolean;
   showAttentionUi?: boolean;
   attentionPreference?: AttentionPreference;
-  // server rule, pull-only
+  // server rule; default true, a pull overrides it
   attentionVisibleActive?: boolean;
+  attentionVisibleActiveMigrated?: boolean;
   dailyGoals?: DailyGoals;
   dailyGoalsTouched?: boolean;
   platformDefaultsMigrated?: boolean;
@@ -629,7 +630,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   difficultyContribEnabled: false,
   showAttentionUi: true,
   attentionPreference: 'auto',
-  attentionVisibleActive: false,
+  attentionVisibleActive: true,
   dailyGoals: EMPTY_DAILY_GOALS,
   dailyGoalsTouched: false
 };
