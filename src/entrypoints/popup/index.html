@@ -91,7 +91,7 @@
       <div class="ad-label" id="adLabel" style="display: none;">Ad detected - paused</div>
 
       <div class="attention-row" id="attentionRow" style="display: none;">
-        <span class="attention-label">Attention</span>
+        <span class="attention-label" id="attentionLabel">Attention</span>
         <div class="attention-buttons">
           <button class="attention-chip" id="btnAttentionAuto" title="Active while the video is visible, passive in a background tab">Auto</button>
           <button class="attention-chip" id="btnAttentionActive" title="Count every video as active until changed">Active</button>
@@ -142,11 +142,7 @@
     </div>
   </div>
 
-  <div class="channel-section" id="attentionModeBanner" style="display: none;">
-    <div class="channel-info">
-      <span class="channel-name" id="attentionModeText"></span>
-    </div>
-  </div>
+  <div class="channel-section" id="attentionNextSection" style="display: none;"></div>
 
   <div class="spotify-filter-section" id="spotifyFilterSection" style="display: none;">
     <span class="spotify-filter-label">Track:</span>

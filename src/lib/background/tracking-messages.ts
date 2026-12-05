@@ -674,13 +674,17 @@ export async function handleTrackingMessage(
     }
 
     case 'SET_SESSION_ATTENTION': {
-      const session = tracker.getCurrentSession();
-      if (!session) return { success: false, error: 'No active session' };
       const attention = 'attention' in message ? message.attention : undefined;
       if (attention !== 'auto' && attention !== 'active' && attention !== 'passive') {
         return { success: false, error: 'Invalid attention value' };
       }
-      return applyAttentionChoice(session, attention, context);
+      const session = tracker.getCurrentSession();
+      if (session) return applyAttentionChoice(session, attention, context);
+      // no session: preset for the next one
+      const settings = await context.loadSettings();
+      settings.attentionPreference = attention;
+      await context.saveSettings(settings);
+      return { success: true };
     }
 
     case 'GET_ACTIVE_TAB_INFO': {

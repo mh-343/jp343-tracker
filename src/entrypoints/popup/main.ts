@@ -45,6 +45,7 @@ const elements = {
   btnPause: document.getElementById('btnPause') as HTMLButtonElement,
   btnStop: document.getElementById('btnStop') as HTMLButtonElement,
   attentionRow: document.getElementById('attentionRow') as HTMLElement,
+  attentionLabel: document.getElementById('attentionLabel') as HTMLElement,
   btnAttentionAuto: document.getElementById('btnAttentionAuto') as HTMLButtonElement,
   btnAttentionActive: document.getElementById('btnAttentionActive') as HTMLButtonElement,
   btnAttentionPassive: document.getElementById('btnAttentionPassive') as HTMLButtonElement,
@@ -65,8 +66,7 @@ const elements = {
   musicSkippedSection: document.getElementById('musicSkippedSection') as HTMLElement,
   musicSkippedTitle: document.getElementById('musicSkippedTitle') as HTMLElement,
   btnMusicSkippedSettings: document.getElementById('btnMusicSkippedSettings') as HTMLButtonElement,
-  attentionModeBanner: document.getElementById('attentionModeBanner') as HTMLElement,
-  attentionModeText: document.getElementById('attentionModeText') as HTMLElement,
+  attentionNextSection: document.getElementById('attentionNextSection') as HTMLElement,
   btnEditTitle: document.getElementById('btnEditTitle') as HTMLButtonElement,
   // Manual Tracking
   manualTrackMode: document.getElementById('manualTrackMode') as HTMLElement,
@@ -161,6 +161,7 @@ async function loadAndApplySettings(): Promise<void> {
       if (attnChanged) void fetchPendingEntries();
       popupVisibleActive = settings.attentionVisibleActive === true;
       popupAttentionPref = settings.attentionPreference ?? 'auto';
+      updateAttentionChips(currentSession);
     }
   } catch (error) {
     log('[JP343 Popup] Failed to load settings:', error);
@@ -466,19 +467,21 @@ function updateSessionDisplay(
   elements.btnPause.textContent = session.isPaused ? 'Resume' : 'Pause';
   const manualPageSession = session.platform === 'generic' && !session.videoId?.startsWith('cs_');
   elements.btnPause.style.display = manualPageSession ? '' : 'none';
-  updateAttentionRow(session);
 }
 
-function updateAttentionRow(session: TrackingSession): void {
-  if ((!_popupShowAttention && popupAttentionPref === 'auto') || !activityAllowsPassive(session.activityType)) {
-    elements.attentionRow.style.display = 'none';
-    return;
-  }
-  elements.attentionRow.style.display = 'flex';
-  const ov = session.attentionOverride;
-  elements.btnAttentionAuto.classList.toggle('active', ov === undefined);
-  elements.btnAttentionActive.classList.toggle('active', ov === 'active');
-  elements.btnAttentionPassive.classList.toggle('active', ov === 'passive');
+function updateAttentionChips(session: TrackingSession | null): void {
+  const host = session ? elements.activeSession : elements.attentionNextSection;
+  if (elements.attentionRow.parentElement !== host) host.appendChild(elements.attentionRow);
+  const show = (_popupShowAttention || popupAttentionPref !== 'auto')
+    && (!session || activityAllowsPassive(session.activityType));
+  elements.attentionRow.style.display = show ? 'flex' : 'none';
+  elements.attentionNextSection.style.display = show && !session ? 'block' : 'none';
+  if (!show) return;
+  elements.attentionLabel.textContent = session ? 'Attention' : 'Next video';
+  const mode = session ? (session.attentionOverride ?? 'auto') : popupAttentionPref;
+  elements.btnAttentionAuto.classList.toggle('active', mode === 'auto');
+  elements.btnAttentionActive.classList.toggle('active', mode === 'active');
+  elements.btnAttentionPassive.classList.toggle('active', mode === 'passive');
 }
 
 function updateStatusBanners(session: TrackingSession | null): void {
@@ -488,15 +491,7 @@ function updateStatusBanners(session: TrackingSession | null): void {
     elements.musicSkippedTitle.textContent = popupSkippedMusic.title;
   }
 
-  const chipsVisible = !!session && activityAllowsPassive(session.activityType)
-    && (_popupShowAttention || popupAttentionPref !== 'auto');
-  const showMode = popupAttentionPref !== 'auto' && !chipsVisible;
-  elements.attentionModeBanner.style.display = showMode ? 'block' : 'none';
-  if (showMode) {
-    elements.attentionModeText.textContent = popupAttentionPref === 'passive'
-      ? 'Passive mode on'
-      : 'Active mode on';
-  }
+  updateAttentionChips(session);
 }
 
 function updatePendingDisplay(entries: PendingEntry[]): void {
@@ -631,9 +626,7 @@ elements.btnStop.addEventListener('click', async () => {
   }
 });
 
-async function setSessionAttention(attention: AttentionPreference): Promise<void> {
-  if (!currentSession) return;
-
+async function setAttention(attention: AttentionPreference): Promise<void> {
   try {
     const response = await browser.runtime.sendMessage({ type: 'SET_SESSION_ATTENTION', attention });
     if (response.success) {
@@ -647,9 +640,9 @@ async function setSessionAttention(attention: AttentionPreference): Promise<void
   }
 }
 
-elements.btnAttentionAuto.addEventListener('click', () => setSessionAttention('auto'));
-elements.btnAttentionActive.addEventListener('click', () => setSessionAttention('active'));
-elements.btnAttentionPassive.addEventListener('click', () => setSessionAttention('passive'));
+elements.btnAttentionAuto.addEventListener('click', () => setAttention('auto'));
+elements.btnAttentionActive.addEventListener('click', () => setAttention('active'));
+elements.btnAttentionPassive.addEventListener('click', () => setAttention('passive'));
 
 async function openOrFocusDashboard(path: string): Promise<void> {
   const baseUrl = browser.runtime.getURL('/dashboard.html');

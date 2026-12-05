@@ -456,6 +456,7 @@ body {
   border-color: var(--accent);
   color: var(--accent);
 }
+.channel-section > .attention-row { margin-top: 0; }
 
 /* Pending Section */
 .pending-section {
