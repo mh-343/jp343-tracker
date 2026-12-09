@@ -1,11 +1,10 @@
 import type { AuthTransition, ExtensionSettings, JP343UserState } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import { withStorageLock } from '../storage-lock';
-import { mergeAuthState, normalizeAjaxUrl, stableUserId } from '../auth-helpers';
+import { mergeAuthState, normalizeAjaxUrl, resolveAjaxUrl, stableUserId } from '../auth-helpers';
 import { buildCacheInvalidationPatch, readServerCacheEpoch } from '../server-cache';
 import { freshChannelSyncState } from './channel-sync';
 
-const DEFAULT_AJAX_URL = 'https://jp343.com/wp-admin/admin-ajax.php';
 const RECOVERY_COOLDOWN_MS = 60_000;
 
 export type AuthRecoveryStatus = 'healed' | 'expired' | 'transient';
@@ -21,10 +20,6 @@ interface NonceRefreshData {
   ajaxUrl?: string | null;
   extApiToken?: string | null;
   avatarUrlSmall?: string | null;
-}
-
-function resolveAjaxUrl(userState: JP343UserState): string {
-  return normalizeAjaxUrl(userState.ajaxUrl) ?? DEFAULT_AJAX_URL;
 }
 
 export interface AuthCommitResult {

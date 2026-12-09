@@ -7,7 +7,7 @@ import type {
 } from '../../types';
 import { EMPTY_DAILY_GOALS, STORAGE_KEYS } from '../../types';
 import { dailyGoalsToWire, dailyGoalsFromWire } from '../activity-goals';
-import { isAuthFailure, normalizeAjaxUrl, stableUserId } from '../auth-helpers';
+import { isAuthFailure, resolveAjaxUrl, stableUserId } from '../auth-helpers';
 import { loadUserState } from '../server-cache';
 import { VALID_COLOR_THEMES } from '../theme';
 
@@ -97,7 +97,7 @@ export async function syncSettingsToServer(settings: ExtensionSettings): Promise
   if (pushOwner === null) return;
   const pushToken = userState.extApiToken;
 
-  const ajaxUrl = normalizeAjaxUrl(userState.ajaxUrl) ?? 'https://jp343.com/wp-admin/admin-ajax.php';
+  const ajaxUrl = resolveAjaxUrl(userState);
   try {
     const pushParams: Record<string, string> = {
       action: 'jp343_extension_push_settings',
@@ -177,7 +177,7 @@ async function doPullAndMergeSettings(): Promise<boolean> {
   if (settingsOwnerUserId !== pullOwner) resetOwnerScopedPullState(pullOwner);
   const pullToken = userState.extApiToken;
 
-  const ajaxUrl = normalizeAjaxUrl(userState.ajaxUrl) ?? 'https://jp343.com/wp-admin/admin-ajax.php';
+  const ajaxUrl = resolveAjaxUrl(userState);
   try {
     const params: Record<string, string> = {
       action: 'jp343_extension_pull_settings',

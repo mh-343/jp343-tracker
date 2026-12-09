@@ -1,7 +1,5 @@
 import { STORAGE_KEYS, type CachedServerSession, type JP343UserState, type OwnedServerCache } from '../types';
-import { isStableUserId, normalizeAjaxUrl, normalizeStoredUserState, stableUserId } from './auth-helpers';
-
-const DEFAULT_AJAX_URL = 'https://jp343.com/wp-admin/admin-ajax.php';
+import { isStableUserId, normalizeAjaxUrl, normalizeStoredUserState, resolveAjaxUrl, stableUserId } from './auth-helpers';
 
 export const SERVER_CACHE_SCHEMA_VERSION = 1;
 
@@ -106,7 +104,7 @@ export async function captureServerRequestContext(): Promise<ServerRequestContex
       epoch,
       credentialKind: 'token',
       credential: userState.extApiToken,
-      ajaxUrl: normalizeAjaxUrl(userState.ajaxUrl) ?? DEFAULT_AJAX_URL
+      ajaxUrl: resolveAjaxUrl(userState)
     };
   }
   const ajaxUrl = normalizeAjaxUrl(userState.ajaxUrl);

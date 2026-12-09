@@ -4,7 +4,7 @@ import type { BackgroundMessageContext } from './message-context';
 import type { ReaderSource } from '../reader-sources';
 import { READER_SOURCE_LIST } from '../reader-sources';
 import { loadUserState } from '../server-cache';
-import { stableUserId } from '../auth-helpers';
+import { resolveAjaxUrl, stableUserId } from '../auth-helpers';
 import { generateProjectId } from '../time-tracker';
 import { withStorageLock } from '../storage-lock';
 import { isValidCharPosition } from '../entry-payload';
@@ -61,7 +61,7 @@ function takePushSlot(): boolean {
 async function pushReadingCompletion(userState: JP343UserState | null, projectId: string): Promise<CompletionResult> {
   if (!userState?.isLoggedIn || !userState.extApiToken) return 'stop';
   if (!takePushSlot()) return 'stop';
-  const ajaxUrl = userState.ajaxUrl || 'https://jp343.com/wp-admin/admin-ajax.php';
+  const ajaxUrl = resolveAjaxUrl(userState);
   const body = new URLSearchParams({
     action: 'jp343_extension_reading_mark_completed',
     ext_api_token: userState.extApiToken,

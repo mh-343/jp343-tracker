@@ -8,7 +8,7 @@ import {
 import { detectJapaneseEvidence } from '../language-detection';
 import { sameChannel } from '../channel-identity';
 import { isChannelInList } from '../youtube-utils';
-import { hasUsableAuth, stableUserId } from '../auth-helpers';
+import { hasUsableAuth, PRODUCTION_ORIGIN, stableUserId } from '../auth-helpers';
 import { fetchAndCacheServerSessions } from '../server-sessions';
 import { flushCustomSiteRenames } from './custom-site-names';
 import { reconcileConfirmedDeletes } from './server-delete';
@@ -52,7 +52,10 @@ export async function handleSettingsMessage(
   switch (message.type) {
     case 'JP343_SITE_LOADED': {
       const senderUrl = messageSender?.url || messageSender?.tab?.url || '';
-      if (!/^https?:\/\/(.*\.)?jp343\.com(\/|$)/i.test(senderUrl) && !senderUrl.startsWith(browser.runtime.getURL(''))) {
+      let senderOrigin = '';
+      try { senderOrigin = new URL(senderUrl).origin; } catch { /* no sender url */ }
+      // subdomains share user ids, not the server
+      if (senderOrigin !== PRODUCTION_ORIGIN && !senderUrl.startsWith(browser.runtime.getURL(''))) {
         return { success: false, error: 'Unauthorized origin' };
       }
       if ('userState' in message) {

@@ -2,6 +2,7 @@ import type { AnkiState, AnkiCollectionState, AnkiDay, AnkiStatus, ExtensionSett
 import { STORAGE_KEYS, DEFAULT_ANKI_STATE, DEFAULT_SETTINGS, ANKI_SCHEMA_VERSION } from '../../types';
 import { getLocalDateString } from '../format-utils';
 import { withStorageLock } from '../storage-lock';
+import { resolveAjaxUrl } from '../auth-helpers';
 import { ensureConnected, getActiveProfile, getDeckNames, pullReviews, maturitySnapshot } from './anki-connect';
 import type { Revlog } from './anki-connect';
 
@@ -245,7 +246,7 @@ async function pushAnki(): Promise<void> {
   const user = userResult[STORAGE_KEYS.USER] as JP343UserState | undefined;
   if (!user?.isLoggedIn || !user.extApiToken) return;
 
-  const ajaxUrl = user.ajaxUrl || 'https://jp343.com/wp-admin/admin-ajax.php';
+  const ajaxUrl = resolveAjaxUrl(user);
   const allDirty = [...col.dirtyDays];
 
   for (let i = 0; i < allDirty.length; i += PUSH_CHUNK) {
@@ -291,7 +292,7 @@ async function deleteServerAnki(): Promise<boolean> {
   const user = userResult[STORAGE_KEYS.USER] as JP343UserState | undefined;
   if (!user?.isLoggedIn || !user.extApiToken) return true;
   try {
-    const ajaxUrl = user.ajaxUrl || 'https://jp343.com/wp-admin/admin-ajax.php';
+    const ajaxUrl = resolveAjaxUrl(user);
     const response = await fetch(ajaxUrl, {
       method: 'POST',
       credentials: 'include',

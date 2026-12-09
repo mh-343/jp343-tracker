@@ -37,19 +37,24 @@ export function normalizeStoredUserState(raw: unknown): JP343UserState | null {
   return normalized === state.userId ? state : { ...state, userId: normalized };
 }
 
+export const PRODUCTION_ORIGIN = 'https://jp343.com';
+export const DEFAULT_AJAX_URL = `${PRODUCTION_ORIGIN}/wp-admin/admin-ajax.php`;
+
+// CSP connect-src allows only this origin
 export function normalizeAjaxUrl(url: unknown): string | null {
   if (typeof url !== 'string' || !url) return null;
   try {
     const parsed = new URL(url);
-    if (parsed.protocol === 'https:') {
-      const host = parsed.hostname;
-      return host === 'jp343.com' || host.endsWith('.jp343.com') ? url : null;
-    }
+    if (parsed.protocol === 'https:') return parsed.origin === PRODUCTION_ORIGIN ? url : null;
     const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
     return import.meta.env.DEV && isLocal ? url : null;
   } catch {
     return null;
   }
+}
+
+export function resolveAjaxUrl(state: Pick<JP343UserState, 'ajaxUrl'> | null | undefined): string {
+  return normalizeAjaxUrl(state?.ajaxUrl) ?? DEFAULT_AJAX_URL;
 }
 
 export const LOGGED_OUT_USER_STATE: JP343UserState = {
@@ -115,7 +120,7 @@ export function mergeAuthState(
       isLoggedIn: true,
       userId: incomingId,
       nonce: incoming?.nonce ?? carried?.nonce ?? null,
-      ajaxUrl: normalizeAjaxUrl(incoming?.ajaxUrl) ?? carried?.ajaxUrl ?? null,
+      ajaxUrl: normalizeAjaxUrl(incoming?.ajaxUrl) ?? normalizeAjaxUrl(carried?.ajaxUrl),
       extApiToken: incoming?.extApiToken ?? carried?.extApiToken ?? null,
       avatarUrlSmall: avatarProvided
         ? (incoming.avatarUrlSmall ?? null)

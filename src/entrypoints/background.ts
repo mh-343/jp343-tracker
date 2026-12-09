@@ -4,7 +4,7 @@ import { syncDiagnosticsAllowed as isDiagnosticsAllowed, acknowledgeSyncCounts }
 import { maybeFireStreakRiskNotification } from '../lib/background/streak-notification';
 import { withStorageLock } from '../lib/storage-lock';
 import { withStatsUpdate } from '../lib/background/stats-snapshot';
-import { stableUserId } from '../lib/auth-helpers';
+import { resolveAjaxUrl, stableUserId } from '../lib/auth-helpers';
 import {
   initSettingsSyncCallbacks,
   syncSettingsToServer,
@@ -784,7 +784,7 @@ export default defineBackground(() => {
     if (!userState?.isLoggedIn || !userState?.extApiToken) return;
 
     if (settings.backgroundEnabledHub === true) {
-      const ajaxUrl = userState.ajaxUrl || 'https://jp343.com/wp-admin/admin-ajax.php';
+      const ajaxUrl = resolveAjaxUrl(userState);
       try {
         await fetch(ajaxUrl, {
           method: 'POST',

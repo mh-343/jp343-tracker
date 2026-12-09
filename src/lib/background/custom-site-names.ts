@@ -7,7 +7,7 @@ import { tracker } from '../time-tracker';
 import { resetEntrySync } from '../sync-policy';
 import { getCustomSitesState, saveCustomSitesState } from './custom-sites';
 import { attemptRecovery } from './auth-recovery';
-import { stableUserId } from '../auth-helpers';
+import { resolveAjaxUrl, stableUserId } from '../auth-helpers';
 import { buildOwnedCache, readOwnedServerSessions, readServerCacheEpoch } from '../server-cache';
 
 const MAX_CUSTOM_NAMES = 300;
@@ -231,7 +231,7 @@ async function postRename(
   videoId: string,
   title: string
 ): Promise<ServerSyncOutcome | { status: 'authfail' }> {
-  const ajaxUrl = userState.ajaxUrl || 'https://jp343.com/wp-admin/admin-ajax.php';
+  const ajaxUrl = resolveAjaxUrl(userState);
   const params = new URLSearchParams();
   params.set('action', 'jp343_extension_rename_project');
   params.set('project_id', 'ext_generic_' + videoId);

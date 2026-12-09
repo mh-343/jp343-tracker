@@ -1,4 +1,5 @@
 import type { JP343UserState } from '../../types';
+import { resolveAjaxUrl } from '../../lib/auth-helpers';
 
 let latestUserState: JP343UserState | null = null;
 let feedbackBound = false;
@@ -148,7 +149,7 @@ function openFeedbackModal(userState: JP343UserState | null): void {
     feedbackMsg.style.display = 'none';
 
     try {
-      const ajaxUrl = userState?.ajaxUrl || 'https://jp343.com/wp-admin/admin-ajax.php';
+      const ajaxUrl = resolveAjaxUrl(userState);
       const params = new URLSearchParams({
         action: 'jp343_extension_submit_feedback',
         ext_api_token: userState!.extApiToken!,

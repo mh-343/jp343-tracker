@@ -10,7 +10,7 @@ import type {
 import { STORAGE_KEYS } from '../../types';
 import { withStorageLock } from '../storage-lock';
 import { isChannelInList } from '../youtube-utils';
-import { stableUserId } from '../auth-helpers';
+import { resolveAjaxUrl, stableUserId } from '../auth-helpers';
 import { loadUserState } from '../server-cache';
 
 export function freshChannelSyncState(ownerUserId: number | null): ChannelSyncState {
@@ -243,7 +243,7 @@ async function callChannelOpsEndpoint(
   baseVersion: number,
   ops: ChannelOp[]
 ): Promise<ChannelOpsResponse> {
-  const ajaxUrl = userState.ajaxUrl || 'https://jp343.com/wp-admin/admin-ajax.php';
+  const ajaxUrl = resolveAjaxUrl(userState);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {

@@ -1,8 +1,8 @@
 import type { AuthTransition, JP343UserState, PendingEntry } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import { isValidImageUrl } from '../../lib/format-utils';
-import { normalizeAjaxUrl } from '../../lib/auth-helpers';
-import { ajaxPost, AJAX_URL } from './api';
+import { DEFAULT_AJAX_URL, resolveAjaxUrl } from '../../lib/auth-helpers';
+import { ajaxPost } from './api';
 import { invalidateSessionCache } from './sessions';
 
 async function commitAuthToBackground(
@@ -34,16 +34,12 @@ interface AuthResponseData {
   message?: string;
 }
 
-function validateAjaxUrl(url: unknown): string {
-  return normalizeAjaxUrl(url) ?? AJAX_URL;
-}
-
 function buildUserState(data: AuthResponseData, fallback?: Partial<JP343UserState>): JP343UserState {
   return {
     isLoggedIn: true,
     userId: data.userId,
     nonce: data.nonce,
-    ajaxUrl: validateAjaxUrl(data.ajaxUrl),
+    ajaxUrl: resolveAjaxUrl(data),
     extApiToken: data.extApiToken || fallback?.extApiToken || null,
     avatarUrlSmall: data.avatarUrlSmall !== undefined ? (data.avatarUrlSmall || null) : (fallback?.avatarUrlSmall ?? null),
   };
@@ -61,7 +57,7 @@ export async function tryRefreshNonce(userState: JP343UserState): Promise<JP343U
 
 export async function doLogin(email: string, password: string): Promise<{ success: boolean; error?: string; userState?: JP343UserState }> {
   try {
-    const response = await fetch(AJAX_URL, {
+    const response = await fetch(DEFAULT_AJAX_URL, {
       method: 'POST',
       credentials: 'include',
       body: new URLSearchParams({
@@ -107,7 +103,7 @@ export async function doLogin(email: string, password: string): Promise<{ succes
 
 export async function doRegister(email: string, password: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const response = await fetch(AJAX_URL, {
+    const response = await fetch(DEFAULT_AJAX_URL, {
       method: 'POST',
       credentials: 'include',
       body: new URLSearchParams({

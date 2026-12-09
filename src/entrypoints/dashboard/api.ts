@@ -1,8 +1,7 @@
 import type { JP343UserState, DailyGoalsWire } from '../../types';
 import { normalizeIsPassive, serverPassiveShare } from '../../lib/attention';
 import type { SpeedLane, SpeedLanes, SpeedStatus } from '../../lib/reading-speed';
-
-export const AJAX_URL = 'https://jp343.com/wp-admin/admin-ajax.php';
+import { DEFAULT_AJAX_URL } from '../../lib/auth-helpers';
 
 export interface ServerStatsResponse {
   total_seconds?: number;
@@ -122,7 +121,7 @@ export async function ajaxPost(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(AJAX_URL, {
+    const response = await fetch(DEFAULT_AJAX_URL, {
       method: 'POST',
       credentials,
       signal: controller.signal,

@@ -4,6 +4,7 @@ import type { BackgroundMessageContext } from './message-context';
 import { clampLevel } from '../difficulty-seeds';
 import type { DifficultySeed, ChannelBounds } from '../difficulty-seeds';
 import { withStorageLock } from '../storage-lock';
+import { resolveAjaxUrl } from '../auth-helpers';
 import { queueDifficultyContrib } from './difficulty-contrib';
 import { wireChannelName } from '../entry-payload';
 
@@ -331,7 +332,7 @@ export async function handleGetVoteState(
     }
   }
 
-  const ajaxUrl = user.ajaxUrl || 'https://jp343.com/wp-admin/admin-ajax.php';
+  const ajaxUrl = resolveAjaxUrl(user);
   const params = new URLSearchParams();
   params.set('action', 'jp343_extension_get_vote_state');
   params.set('ext_api_token', user.extApiToken);
@@ -405,7 +406,7 @@ type VotePostResult =
 
 async function postVoteToServer(user: JP343UserState, vote: VotePayload): Promise<VotePostResult> {
   if (!user.extApiToken) return { ok: false, code: 'auth_required' };
-  const ajaxUrl = user.ajaxUrl || 'https://jp343.com/wp-admin/admin-ajax.php';
+  const ajaxUrl = resolveAjaxUrl(user);
   const params = new URLSearchParams();
   params.set('action', 'jp343_extension_vote_difficulty');
   params.set('ext_api_token', user.extApiToken);
