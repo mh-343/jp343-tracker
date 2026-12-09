@@ -72,11 +72,12 @@ export async function handleStatsSyncMessage(
         }
       }
 
+      const yesterday = new Date(now);
+      yesterday.setDate(yesterday.getDate() - 1);
+      const yesterdayStr = getLocalDateString(yesterday);
+
       let streak = stats.currentStreak;
       if (stats.lastActiveDate) {
-        const yesterday = new Date(now);
-        yesterday.setDate(yesterday.getDate() - 1);
-        const yesterdayStr = getLocalDateString(yesterday);
         const dayBeforeYesterday = new Date(now);
         dayBeforeYesterday.setDate(dayBeforeYesterday.getDate() - 2);
         const dayBeforeYesterdayStr = getLocalDateString(dayBeforeYesterday);
@@ -105,9 +106,6 @@ export async function handleStatsSyncMessage(
         const serverWeekSec = cached.calendar_week_seconds ?? cached.week_seconds;
         if (serverWeekSec !== undefined && cacheDay >= mondayStr && cacheDay <= todayStr)
           weekMinutes = Math.max(weekMinutes, serverWeekSec / 60);
-        if (cached.streak !== undefined && isFromLogicalToday(cached.cachedAt, dsh)) {
-          streak = Math.max(streak, cached.streak);
-        }
         if (cached.total_seconds !== undefined) {
           const serverMinutes = Math.round(cached.total_seconds / 60);
           const MAX_UNSYNCED_DELTA = 1440;
@@ -124,6 +122,11 @@ export async function handleStatsSyncMessage(
           weekMinutes = Math.max(weekMinutes, Object.entries(merged)
             .filter(([day]) => day >= mondayStr && day <= todayStr)
             .reduce((sum, [, minutes]) => sum + minutes, 0));
+        }
+        // with yesterday logged it cannot break overnight
+        const fromYesterday = cacheDay === yesterdayStr && (rawDailyMinutes[yesterdayStr] || 0) > 0;
+        if (cached.streak !== undefined && (isFromLogicalToday(cached.cachedAt, dsh) || fromYesterday)) {
+          streak = Math.max(streak, cached.streak);
         }
       }
 
