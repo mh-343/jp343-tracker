@@ -1,5 +1,6 @@
 const SEND_GAP_MS = 60_000;
-const INPUT_EVENTS = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
+// an Esc fullscreen exit may skip keydown
+const INPUT_EVENTS = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'fullscreenchange'] as const;
 
 // trusted user input only; autoplay media events do not count
 export function startInputWatch(): () => void {
