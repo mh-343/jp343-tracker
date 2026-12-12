@@ -185,16 +185,31 @@ export function getChannelPageIdentity(): { channelId: string; channelUrl: strin
 
 interface OembedResponse {
   title?: string;
+  author_name?: string;
 }
 
-export async function fetchOembedTitle(videoId: string): Promise<string | null> {
+export interface OembedInfo {
+  title: string | null;
+  author: string | null;
+}
+
+export async function fetchOembedInfo(videoId: string): Promise<OembedInfo | null> {
   try {
     const url = `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}`;
     const response = await fetch(url);
     if (!response.ok) return null;
     const data: OembedResponse = await response.json();
-    return data.title?.trim() || null;
+    return { title: data.title?.trim() || null, author: data.author_name?.trim() || null };
   } catch {
     return null;
   }
+}
+
+export async function fetchOembedTitle(videoId: string): Promise<string | null> {
+  return (await fetchOembedInfo(videoId))?.title ?? null;
+}
+
+// lang follows the YouTube interface language
+export function isJapaneseInterface(doc: Document = document): boolean {
+  return /^ja(-|$)/i.test(doc.documentElement.lang || '');
 }

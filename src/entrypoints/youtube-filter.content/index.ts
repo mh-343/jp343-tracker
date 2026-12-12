@@ -2,8 +2,9 @@ import { isJapaneseContent } from '../../lib/language-detection';
 import {
   VIDEO_CARD_SELECTORS, getCardTitleText, extractVideoIdFromElement,
   getChannelIdFromElement, getChannelNameFromElement, getChannelUrlFromElement,
-  getChannelPageIdentity, isChannelInList, fetchOembedTitle
+  getChannelPageIdentity, isChannelInList, fetchOembedInfo, isJapaneseInterface
 } from '../../lib/youtube-utils';
+import type { OembedInfo } from '../../lib/youtube-utils';
 import type { WhitelistedChannel } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import { claimContentScript } from '../../lib/content-guard';
@@ -61,7 +62,7 @@ export default defineContentScript({
     const PROCESSED_ATTR = 'data-jp343-processed';
     const HIDDEN_CLASS = 'jp343-jp-hidden';
 
-    const titleCache = new Map<string, Promise<string | null>>();
+    const infoCache = new Map<string, Promise<OembedInfo | null>>();
 
     function injectStyles(): void {
       if (document.getElementById('jp343-filter-styles')) return;
@@ -71,11 +72,11 @@ export default defineContentScript({
       document.head.appendChild(style);
     }
 
-    function getOriginalTitle(videoId: string): Promise<string | null> {
-      let pending = titleCache.get(videoId);
+    function getOriginalInfo(videoId: string): Promise<OembedInfo | null> {
+      let pending = infoCache.get(videoId);
       if (!pending) {
-        pending = fetchOembedTitle(videoId);
-        titleCache.set(videoId, pending);
+        pending = fetchOembedInfo(videoId);
+        infoCache.set(videoId, pending);
       }
       return pending;
     }
@@ -112,22 +113,27 @@ export default defineContentScript({
 
       htmlEl.classList.add(HIDDEN_CLASS);
 
-      if (domTitle && isJapaneseContent(domTitle)) {
+      // a Japanese UI translates card titles
+      const trustCard = !videoId || !isJapaneseInterface();
+      if (trustCard && domTitle && isJapaneseContent(domTitle)) {
         htmlEl.classList.remove(HIDDEN_CLASS);
         return;
       }
 
       const channelName = getChannelNameFromElement(element);
-      if (channelName && isJapaneseContent(channelName)) {
+      if (trustCard && channelName && isJapaneseContent(channelName)) {
         htmlEl.classList.remove(HIDDEN_CLASS);
         return;
       }
 
       if (videoId) {
-        const originalTitle = await getOriginalTitle(videoId);
+        const info = await getOriginalInfo(videoId);
         // card may have been rebound during the await
         if (element.getAttribute(PROCESSED_ATTR) !== videoId) return;
-        if (originalTitle && isJapaneseContent(originalTitle)) {
+        const original = info
+          ? [info.title, trustCard ? null : info.author]
+          : [domTitle, channelName];
+        if (original.some(text => text && isJapaneseContent(text))) {
           htmlEl.classList.remove(HIDDEN_CLASS);
           return;
         }
