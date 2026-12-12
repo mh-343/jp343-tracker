@@ -2,6 +2,7 @@ import type { VideoState, Platform } from '../../types';
 import { showUpdateNotification } from '../../lib/update-notification';
 import { claimContentScript } from '../../lib/content-guard';
 import { sampleAttention } from '../../lib/attention';
+import { startAbsenceWatch } from '../../lib/absence-notice';
 import { playbackDeltaMs } from '../../lib/playback-delta';
 import {
   resolveCustomSiteMeta,
@@ -27,6 +28,7 @@ export default defineContentScript({
       if (parentSameOrigin) return;
     }
     if (!claimContentScript('custom-sites')) return;
+    let stopAbsenceWatch = (): void => {};
     const PLATFORM: Platform = 'generic';
 
     const isTopFrame = window.self === window.top;
@@ -39,6 +41,7 @@ export default defineContentScript({
     const observers: MutationObserver[] = [];
     const intervalIds: ReturnType<typeof setInterval>[] = [];
     function cleanup(): void {
+      stopAbsenceWatch();
       observers.forEach(o => o.disconnect());
       intervalIds.forEach(clearInterval);
       observers.length = 0;
@@ -53,6 +56,7 @@ export default defineContentScript({
     let currentVideoId = '';
     let currentUrl = location.origin + '/';
     let currentSessionId: string | null = null;
+    stopAbsenceWatch = startAbsenceWatch(() => currentSessionId);
     let pendingPlay = false;
     let playToken = 0;
     let boundSrc = '';

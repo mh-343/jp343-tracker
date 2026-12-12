@@ -5,6 +5,7 @@ import { createDebugLogger, setupDebugCommands, DEBUG_MODE } from '../../lib/deb
 import { showUpdateNotification } from '../../lib/update-notification';
 import { claimContentScript } from '../../lib/content-guard';
 import { sampleAttention } from '../../lib/attention';
+import { startAbsenceWatch } from '../../lib/absence-notice';
 import { playbackDeltaMs } from '../../lib/playback-delta';
 
 interface CrunchyrollMetadata {
@@ -23,10 +24,12 @@ export default defineContentScript({
 
   main() {
     if (!claimContentScript('crunchyroll')) return;
+    let stopAbsenceWatch = (): void => {};
     const observers: MutationObserver[] = [];
     const intervalIds: ReturnType<typeof setInterval>[] = [];
     let stateUpdateIntervalId: ReturnType<typeof setInterval> | null = null;
     function cleanup(): void {
+      stopAbsenceWatch();
       observers.forEach(o => o.disconnect());
       intervalIds.forEach(clearInterval);
       if (stateUpdateIntervalId) { clearInterval(stateUpdateIntervalId); stateUpdateIntervalId = null; }
@@ -97,6 +100,7 @@ export default defineContentScript({
     let lastTickAt = 0;
     let accumulatedDeltaMs = 0;
     let currentSessionId: string | null = null;
+    stopAbsenceWatch = startAbsenceWatch(() => currentSessionId);
     let pauseDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
     if (DEBUG_MODE) { setupDebugCommands(logger, 'crunchyroll'); }

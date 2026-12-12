@@ -3,6 +3,7 @@ import { createDebugLogger, setupDebugCommands, DEBUG_MODE } from '../../lib/deb
 import { showUpdateNotification } from '../../lib/update-notification';
 import { claimContentScript } from '../../lib/content-guard';
 import { sampleAttention } from '../../lib/attention';
+import { startAbsenceWatch } from '../../lib/absence-notice';
 import { playbackDeltaMs } from '../../lib/playback-delta';
 
 // nihongo-jikan.com embeds each lesson via a www.youtube.com/embed iframe.
@@ -47,6 +48,7 @@ export default defineContentScript({
     const parentPageUrl = resolveParentPageUrl();
     if (!parentPageUrl) return;
     if (!claimContentScript('nihongojikan')) return;
+    let stopAbsenceWatch = (): void => {};
 
     const youtubeId = (location.pathname.match(/\/embed\/([^/?#]+)/) || [])[1] || null;
     const numericId = (parentPageUrl.match(/\/videos?\/(\d+)/) || [])[1] || null;
@@ -58,12 +60,14 @@ export default defineContentScript({
     let lastTickAt = 0;
     let accumulatedDeltaMs = 0;
     let currentSessionId: string | null = null;
+    stopAbsenceWatch = startAbsenceWatch(() => currentSessionId);
     let tracking = false;
     let pauseDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
     const observers: MutationObserver[] = [];
     const intervalIds: ReturnType<typeof setInterval>[] = [];
     function cleanup(): void {
+      stopAbsenceWatch();
       observers.forEach(o => o.disconnect());
       intervalIds.forEach(clearInterval);
       observers.length = 0;

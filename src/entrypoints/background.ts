@@ -71,6 +71,7 @@ import type {
 import { DEFAULT_SETTINGS, STORAGE_KEYS } from '../types';
 import { initErrorReporter, reportError, flushErrors } from '../lib/error-reporter';
 import { flushDifficultyContrib } from '../lib/background/difficulty-contrib';
+import { initAbsence } from '../lib/background/absence';
 
 export default defineBackground(() => {
   const DEBUG_MODE = import.meta.env.DEV;
@@ -532,7 +533,7 @@ export default defineBackground(() => {
 
   let resolveRecovery: () => void;
   const recoveryReady = new Promise<void>(r => { resolveRecovery = r; });
-  recoverSession().finally(() => resolveRecovery());
+  Promise.allSettled([recoverSession(), initAbsence()]).finally(() => resolveRecovery());
 
   browser.runtime.onInstalled.addListener((details) => {
     if (details.reason !== 'update') return;

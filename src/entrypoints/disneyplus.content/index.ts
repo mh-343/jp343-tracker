@@ -4,6 +4,7 @@ import { showUpdateNotification } from '../../lib/update-notification';
 import { claimContentScript } from '../../lib/content-guard';
 import { parseSeasonOnly } from '../../lib/title-parsing';
 import { sampleAttention } from '../../lib/attention';
+import { startAbsenceWatch } from '../../lib/absence-notice';
 import { playbackDeltaMs } from '../../lib/playback-delta';
 
 interface DisneyPlusMetadata {
@@ -22,6 +23,7 @@ export default defineContentScript({
 
   main() {
     if (!claimContentScript('disneyplus')) return;
+    let stopAbsenceWatch = (): void => {};
     let currentVideoElement: HTMLVideoElement | null = null;
     let lastTitle: string = '';
     let lastVideoId: string | null = null;
@@ -37,6 +39,7 @@ export default defineContentScript({
     let accumulatedDeltaMs = 0;
     let pauseDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     let currentSessionId: string | null = null;
+    stopAbsenceWatch = startAbsenceWatch(() => currentSessionId);
 
     window.addEventListener('jp343-disney-meta', ((event: CustomEvent<{ title: string; subtitle: string | null; thumbnail: string | null }>) => {
       interceptedTitle = event.detail.title;
@@ -53,6 +56,7 @@ export default defineContentScript({
     const intervalIds: ReturnType<typeof setInterval>[] = [];
     let adEndDebounce: ReturnType<typeof setTimeout> | null = null;
     function cleanup(): void {
+      stopAbsenceWatch();
       observers.forEach(o => o.disconnect());
       intervalIds.forEach(clearInterval);
       observers.length = 0;

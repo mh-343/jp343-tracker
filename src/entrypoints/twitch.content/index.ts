@@ -3,6 +3,7 @@ import { createDebugLogger, setupDebugCommands, DEBUG_MODE } from '../../lib/deb
 import { showUpdateNotification } from '../../lib/update-notification';
 import { claimContentScript } from '../../lib/content-guard';
 import { sampleAttention } from '../../lib/attention';
+import { startAbsenceWatch } from '../../lib/absence-notice';
 import { parseChannelLogin, parseVodId, parseTwitchMetaEvent, type TwitchMetaEvent } from './twitch-parsers';
 import { playbackDeltaMs } from '../../lib/playback-delta';
 
@@ -12,6 +13,7 @@ export default defineContentScript({
 
   main() {
     if (!claimContentScript('twitch')) return;
+    let stopAbsenceWatch = (): void => {};
     let currentVideoElement: HTMLVideoElement | null = null;
     let currentLogin: string | null = null;
     let currentVodId: string | null = null;
@@ -21,6 +23,7 @@ export default defineContentScript({
     let lastTickAt = 0;
     let accumulatedDeltaMs = 0;
     let currentSessionId: string | null = null;
+    stopAbsenceWatch = startAbsenceWatch(() => currentSessionId);
     let tracking = false;
     let pauseDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     let videoUpdateIntervalId: ReturnType<typeof setInterval> | null = null;
@@ -32,6 +35,7 @@ export default defineContentScript({
     const observers: MutationObserver[] = [];
     const intervalIds: ReturnType<typeof setInterval>[] = [];
     function cleanup(): void {
+      stopAbsenceWatch();
       window.removeEventListener('jp343-twitch-meta', handleTwitchMeta);
       observers.forEach(o => o.disconnect());
       intervalIds.forEach(clearInterval);

@@ -729,6 +729,8 @@ updateInterval = setInterval(() => {
   playerCard.tick();
   fetchCurrentState();
 }, 1000);
+// opening the popup counts as user input
+browser.runtime.sendMessage({ type: 'USER_INPUT' }).catch(() => {});
 const pendingInterval = setInterval(fetchPendingEntries, 5000);
 const statsInterval = setInterval(fetchAndRenderStats, 60000);
 

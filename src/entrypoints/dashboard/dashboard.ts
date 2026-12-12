@@ -320,6 +320,9 @@ if (browser.permissions?.onRemoved) {
   browser.permissions.onRemoved.addListener(onReaderPermissionChange);
 }
 
+// opening the dashboard counts as user input
+browser.runtime.sendMessage({ type: 'USER_INPUT' }).catch(() => {});
+
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     refresh();

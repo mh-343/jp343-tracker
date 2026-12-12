@@ -361,6 +361,7 @@ export type ExtensionMessage =
   | { type: 'AD_END'; platform: Platform }
   | { type: 'VIDEO_STATE_UPDATE'; platform: Platform; state: VideoState }
   | { type: 'TIME_DELTA'; platform: Platform; deltaMs: number; sessionId: string; attention?: AttentionSample | AttentionMode }
+  | { type: 'USER_INPUT' }
   | { type: 'JP343_SITE_LOADED'; userState: JP343UserState; displayName?: string }
   | { type: 'JP343_GET_USER_STATE' }
   | { type: 'GET_CURRENT_SESSION' }
@@ -678,7 +679,9 @@ export const STORAGE_KEYS = {
   SETTINGS_PULL_ATTEMPT: 'jp343_settings_pull_attempt',
   CUSTOM_SITES: 'jp343_extension_custom_sites',
   SERVER_CACHE_EPOCH: 'jp343_server_cache_epoch',
-  SERVER_DELETE_RECORDS: 'jp343_server_delete_records'
+  SERVER_DELETE_RECORDS: 'jp343_server_delete_records',
+  LAST_USER_INPUT: 'jp343_last_user_input',
+  ABSENCE_STATE: 'jp343_absence_state'
 } as const;
 
 export interface CustomSite {

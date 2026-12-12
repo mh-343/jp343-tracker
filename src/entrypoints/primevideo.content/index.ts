@@ -6,6 +6,7 @@ import { showUpdateNotification } from '../../lib/update-notification';
 import { claimContentScript } from '../../lib/content-guard';
 import { parseSeasonOnly } from '../../lib/title-parsing';
 import { sampleAttention } from '../../lib/attention';
+import { startAbsenceWatch } from '../../lib/absence-notice';
 import { playbackDeltaMs } from '../../lib/playback-delta';
 
 interface PrimeVideoMetadata {
@@ -29,6 +30,7 @@ export default defineContentScript({
 
   main() {
     if (!claimContentScript('primevideo')) return;
+    let stopAbsenceWatch = (): void => {};
     let currentVideoElement: HTMLVideoElement | null = null;
     let lastVideoId: string | null = null;
     let bestKnownTitle: string = '';
@@ -43,6 +45,7 @@ export default defineContentScript({
     let accumulatedDeltaMs = 0;
     let pauseDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     let currentSessionId: string | null = null;
+    stopAbsenceWatch = startAbsenceWatch(() => currentSessionId);
 
     function findVideoElement(): HTMLVideoElement | null {
       return (document.querySelector('.dv-player-fullscreen video') as HTMLVideoElement)
@@ -61,6 +64,7 @@ export default defineContentScript({
     const observers: MutationObserver[] = [];
     const intervalIds: ReturnType<typeof setInterval>[] = [];
     function cleanup(): void {
+      stopAbsenceWatch();
       observers.forEach(o => o.disconnect());
       intervalIds.forEach(clearInterval);
       observers.length = 0;

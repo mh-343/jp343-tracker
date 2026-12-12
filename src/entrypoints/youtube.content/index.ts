@@ -14,6 +14,7 @@ import type { OriginalTitleDetail } from './sensor-signals';
 import { showUpdateNotification } from '../../lib/update-notification';
 import { claimContentScript } from '../../lib/content-guard';
 import { sampleAttention } from '../../lib/attention';
+import { startAbsenceWatch } from '../../lib/absence-notice';
 import { playbackDeltaMs } from '../../lib/playback-delta';
 import { collectUIState, startAdDebugObserver } from './debug-ui';
 import { readWatchOwner, ownerUrlFromPlayer, channelIdFromUrl } from './channel-owner';
@@ -24,6 +25,7 @@ export default defineContentScript({
 
   main() {
     if (!claimContentScript('youtube')) return;
+    let stopAbsenceWatch = (): void => {};
     let currentVideoElement: HTMLVideoElement | null = null;
     let lastVideoUrl: string | null = null;
     let isCurrentlyAd = false;
@@ -55,6 +57,7 @@ export default defineContentScript({
     let accumulatedDeltaMs = 0;
     let pauseDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     let currentSessionId: string | null = null;
+    stopAbsenceWatch = startAbsenceWatch(() => currentSessionId);
     let currentSessionVideoId: string | null = null;
     let playGeneration = 0;
     let boundVideoEvents: Array<[string, EventListener]> = [];
@@ -67,6 +70,7 @@ export default defineContentScript({
     const observers: MutationObserver[] = [];
     const intervalIds: ReturnType<typeof setInterval>[] = [];
     function cleanup(): void {
+      stopAbsenceWatch();
       hideDifficultyChip();
       stopFeedBadges();
       detachVideoEvents();

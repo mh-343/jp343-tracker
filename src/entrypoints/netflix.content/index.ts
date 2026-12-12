@@ -5,6 +5,7 @@ import { createDebugLogger, setupDebugCommands, DEBUG_MODE } from '../../lib/deb
 import { showUpdateNotification } from '../../lib/update-notification';
 import { claimContentScript } from '../../lib/content-guard';
 import { sampleAttention } from '../../lib/attention';
+import { startAbsenceWatch } from '../../lib/absence-notice';
 import { NetflixMetadata, isGenericPageTitle, parseNetflixTitle, parseEpisodeInfo, getVideoId } from './netflix-parsers';
 import { playbackDeltaMs } from '../../lib/playback-delta';
 
@@ -14,6 +15,7 @@ export default defineContentScript({
 
   main() {
     if (!claimContentScript('netflix')) return;
+    let stopAbsenceWatch = (): void => {};
     let currentVideoElement: HTMLVideoElement | null = null;
     let lastTitle: string = '';
     let lastVideoId: string | null = null;
@@ -26,10 +28,12 @@ export default defineContentScript({
     let accumulatedDeltaMs = 0;
     let pauseDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     let currentSessionId: string | null = null;
+    stopAbsenceWatch = startAbsenceWatch(() => currentSessionId);
 
     const observers: MutationObserver[] = [];
     const intervalIds: ReturnType<typeof setInterval>[] = [];
     function cleanup(): void {
+      stopAbsenceWatch();
       observers.forEach(o => o.disconnect());
       intervalIds.forEach(clearInterval);
       if (activePollIntervalId) clearInterval(activePollIntervalId);

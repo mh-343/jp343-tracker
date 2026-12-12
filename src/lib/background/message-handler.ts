@@ -5,6 +5,7 @@ import { handlePendingMessage } from './pending-messages';
 import { handleSettingsMessage } from './settings-messages';
 import { handleStatsSyncMessage } from './stats-sync-messages';
 import { handleTrackingMessage } from './tracking-messages';
+import { recordUserInput } from './absence';
 import { handleDiagnosticsMessage } from './diagnostics-messages';
 import { handleMpchcMessage } from './mpchc-messages';
 import { handleGsmMessage } from './gsm-messages';
@@ -58,6 +59,10 @@ export function createBackgroundMessageHandler(
 
     try {
       switch (message.type) {
+        case 'USER_INPUT':
+          await recordUserInput(Date.now());
+          return { success: true };
+
         case 'VIDEO_PLAY':
         case 'VIDEO_PAUSE':
         case 'VIDEO_ENDED':

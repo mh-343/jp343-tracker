@@ -2,6 +2,7 @@ import type { VideoState, Platform } from '../types';
 import { createDebugLogger, setupDebugCommands, DEBUG_MODE } from './debug-logger';
 import { showUpdateNotification } from './update-notification';
 import { sampleAttention } from './attention';
+import { startAbsenceWatch } from './absence-notice';
 import { playbackDeltaMs } from './playback-delta';
 
 export interface CijSiteConfig {
@@ -15,6 +16,7 @@ export interface CijSiteConfig {
 }
 
 export function createCijTracker(config: CijSiteConfig): void {
+  let stopAbsenceWatch = (): void => {};
   let currentVideoElement: HTMLVideoElement | null = null;
   let lastTitle: string = '';
   let lastVideoId: string | null = null;
@@ -22,11 +24,13 @@ export function createCijTracker(config: CijSiteConfig): void {
   let lastTickAt = 0;
   let accumulatedDeltaMs = 0;
   let currentSessionId: string | null = null;
+  stopAbsenceWatch = startAbsenceWatch(() => currentSessionId);
   let pauseDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   const observers: MutationObserver[] = [];
   const intervalIds: ReturnType<typeof setInterval>[] = [];
   function cleanup(): void {
+    stopAbsenceWatch();
     observers.forEach(o => o.disconnect());
     intervalIds.forEach(clearInterval);
     observers.length = 0;
