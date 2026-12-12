@@ -3,6 +3,7 @@ import { showUpdateNotification } from '../../lib/update-notification';
 import { claimContentScript } from '../../lib/content-guard';
 import { sampleAttention } from '../../lib/attention';
 import { startAbsenceWatch } from '../../lib/absence-notice';
+import { startInputWatch } from '../../lib/input-watch';
 import { playbackDeltaMs } from '../../lib/playback-delta';
 import {
   resolveCustomSiteMeta,
@@ -25,7 +26,11 @@ export default defineContentScript({
       try {
         parentSameOrigin = Boolean(window.parent.document);
       } catch { /* cross-origin parent */ }
-      if (parentSameOrigin) return;
+      // input at the player still counts
+      if (parentSameOrigin) {
+        startInputWatch();
+        return;
+      }
     }
     if (!claimContentScript('custom-sites')) return;
     let stopAbsenceWatch = (): void => {};

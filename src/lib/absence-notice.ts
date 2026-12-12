@@ -72,6 +72,7 @@ export function startAbsenceNotice(getSessionId: () => string | null): () => voi
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
   let dismissedSince: number | null = null;
   let shownSince: number | null = null;
+  let shownSessionId: string | null = null;
   let current: AbsenceState | null = null;
   let stopped = false;
 
@@ -138,7 +139,8 @@ export function startAbsenceNotice(getSessionId: () => string | null): () => voi
     const sessionId = getSessionId();
     const mine = state.sessionId !== null && state.sessionId === sessionId;
     // the session here ended while the notice was up
-    const ownedEarlier = shownSince === state.since && (sessionId === null || state.endedAt !== null);
+    const ownedEarlier = shownSince === state.since && shownSessionId === state.sessionId
+      && (sessionId === null || state.endedAt !== null);
     if (!mine && !ownedEarlier) {
       removeElement();
       return;
@@ -146,6 +148,7 @@ export function startAbsenceNotice(getSessionId: () => string | null): () => voi
     if (state.endedAt === null) {
       if (dismissedSince === state.since) { removeElement(); return; }
       shownSince = state.since;
+      shownSessionId = state.sessionId;
       const since = formatSessionStart(new Date(state.since).toISOString());
       show('Still watching?', `Since ${since} this counts as passive time.`);
       return;
