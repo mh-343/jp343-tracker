@@ -132,7 +132,13 @@ let _popupShowAttention = true;
 let popupVisibleActive = false;
 let popupDailyGoals: DailyGoals = EMPTY_DAILY_GOALS;
 let popupAttentionPref: AttentionPreference = 'auto';
-let popupSkippedMusic: { videoId: string | null; title: string } | null = null;
+let popupSkippedMusic: {
+  videoId: string | null;
+  title: string;
+  channelId?: string | null;
+  channelName?: string | null;
+  channelUrl?: string | null;
+} | null = null;
 
 const goalBar = createGoalBar({
   getGoalMinutes: () => _popupGoalMinutes,
@@ -233,6 +239,17 @@ elements.toggleEnabled.addEventListener('click', async () => {
 
 function storedChannels<T extends { channelId: string; channelUrl: string | null }>(list: T[], channelId: string, channelUrl: string | null): T[] {
   return list.filter(c => sameChannel(c, { channelId, channelUrl }));
+}
+
+// music notice offers Allow too
+function musicSkipChannel(music: typeof popupSkippedMusic): typeof lastSkippedChannel {
+  if (!music?.channelId) return null;
+  return {
+    channelId: music.channelId,
+    channelName: music.channelName || music.channelId,
+    channelUrl: music.channelUrl || null,
+    platform: 'youtube'
+  };
 }
 
 function currentChannelUrl(): string | null {
@@ -343,6 +360,9 @@ async function allowChannel(): Promise<void> {
     blockedChannels = blockedChannels.filter(c => !sameChannel(c, channel));
     updateChannelDisplay(currentSession, lastSkippedChannel);
     log('[JP343 Popup] Channel whitelisted:', channel.channelName);
+    // count the open video right away
+    const tabId = manualTrack.activeTabInfo()?.tabId;
+    if (tabId) browser.tabs.sendMessage(tabId, { type: 'TAB_ACTIVATED' }).catch(() => {});
   } catch (error) {
     log('[JP343 Popup] Failed to whitelist channel:', error);
   }
@@ -548,8 +568,8 @@ async function fetchCurrentState(): Promise<void> {
 
     if (response.success && response.data) {
       const { session, durationMs, isAd, skippedChannel, skippedMusic, player } = response.data;
-      lastSkippedChannel = skippedChannel || null;
       popupSkippedMusic = skippedMusic || null;
+      lastSkippedChannel = skippedChannel || musicSkipChannel(popupSkippedMusic);
 
       const newDurationMs = typeof durationMs === 'number' ? durationMs : 0;
       const newTicking = !!session && session.isActive && !session.isPaused && !isAd;
@@ -582,7 +602,7 @@ async function fetchCurrentState(): Promise<void> {
       updateStatus(session, isAd);
       updateSessionDisplay(session, isAd);
       tickTimerDisplay();
-      updateChannelDisplay(session, skippedChannel);
+      updateChannelDisplay(session, lastSkippedChannel);
       updateStatusBanners(session);
       manualTrack.updateDisplay();
       if (platformChanged) {

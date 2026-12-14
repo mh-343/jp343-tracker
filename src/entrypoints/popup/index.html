@@ -127,18 +127,18 @@
   <!-- Mini week bars: Mon-Sun, populated via renderWeekBars() in main.ts -->
   <div class="week-bars" id="weekBars"></div>
 
+  <div class="channel-section" id="musicSkippedSection" style="display: none;">
+    <div class="channel-info">
+      <span class="channel-name">Music skipped: <span id="musicSkippedTitle"></span></span>
+      <button class="btn-block" id="btnMusicSkippedSettings">Settings</button>
+    </div>
+  </div>
+
   <div class="channel-section" id="channelSection" style="display: none;">
     <div class="channel-info" id="channelInfo">
       <span class="channel-name"><span class="channel-label"><span id="channelLabel">Channel</span>: </span><strong id="currentChannelName">-</strong></span>
       <button class="btn-block" id="btnBlockChannel">Block</button>
       <button class="btn-allow" id="btnAllowChannel" style="display: none;" title="Always track this channel (whitelist)">Allow</button>
-    </div>
-  </div>
-
-  <div class="channel-section" id="musicSkippedSection" style="display: none;">
-    <div class="channel-info">
-      <span class="channel-name">Music skipped: <span id="musicSkippedTitle"></span></span>
-      <button class="btn-block" id="btnMusicSkippedSettings">Settings</button>
     </div>
   </div>
 

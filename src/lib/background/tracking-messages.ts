@@ -2,7 +2,7 @@ import type { ActivityType, AttentionPreference, ExtensionMessage, LangSignalSou
 import { activityAllowsPassive } from '../../types';
 import { loadPendingEntries } from '../pending-entries';
 import { shouldSkipYoutubeMusic } from '../youtube-music';
-import { setSkippedMusic, getSkippedMusic } from './skipped-music';
+import { setSkippedMusic, getSkippedMusic, skippedMusicFrom, type SkippedMusicInfo } from './skipped-music';
 import { sessionOwnsId, tracker } from '../time-tracker';
 import { applyAttentionSample } from './attention-machine';
 import { scheduleStatusBadgeUpdate } from '../badge-service';
@@ -222,7 +222,7 @@ export async function handleTrackingMessage(
         }
 
         if (shouldSkipYoutubeMusic(message.state, settings)) {
-          setSkippedMusic({ videoId: message.state.videoId, title: message.state.title || '' });
+          setSkippedMusic(skippedMusicFrom(message.state));
           context.setLastSkippedChannel(null);
           context.log('[JP343] YouTube music skipped (opt-out)');
           return { success: true, skipped: true, blocked: true };
@@ -415,7 +415,7 @@ export async function handleTrackingMessage(
             tracker.stopSession();
             await context.saveSessionState(null);
           }
-          setSkippedMusic({ videoId: message.state.videoId, title: message.state.title || '' });
+          setSkippedMusic(skippedMusicFrom(message.state));
           context.setLastSkippedChannel(null);
           scheduleStatusBadgeUpdate();
           context.log('[JP343] YouTube music detected - session discarded');
@@ -569,10 +569,10 @@ export async function handleTrackingMessage(
         }
       }
 
-      let skippedMusic: { videoId: string | null; title: string } | null = null;
+      let skippedMusic: SkippedMusicInfo | null = null;
       if (!session) {
         const sm = getSkippedMusic();
-        if (sm) skippedMusic = { videoId: sm.videoId, title: sm.title };
+        if (sm) skippedMusic = { ...sm };
       }
 
       return {

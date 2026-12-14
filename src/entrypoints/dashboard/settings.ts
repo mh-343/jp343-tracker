@@ -323,7 +323,7 @@ function buildPlatformsPanel(container: HTMLElement, settings: ExtensionSettings
   buildPlatformToggles(section, settings);
   section.appendChild(createToggleRow(
     'Track YouTube music videos',
-    'Off by default. Turn on to count YouTube videos detected as music.',
+    'Off by default. Turn on to count YouTube videos detected as music. Allowed channels always count.',
     settings.trackYoutubeMusic === true,
     async (val) => { await updateSettings({ trackYoutubeMusic: val }); }
   ));
