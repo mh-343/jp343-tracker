@@ -23,7 +23,7 @@ export interface EntrySyncState {
 }
 
 export type SyncOutcome =
-  | { kind: 'success'; entryId: number }
+  | { kind: 'success'; entryId: number; twin: boolean }
   | { kind: 'retry' | 'blocked' | 'auth'; code: string; failureKind: SyncFailureKind; detail?: string };
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
@@ -35,7 +35,7 @@ export function classifySyncResult(value: unknown, batch = false): SyncOutcome {
   const result = asRecord(value);
   const data = batch ? result : asRecord(result?.data);
   if (result?.success === true && Number.isSafeInteger(data?.entry_id) && Number(data?.entry_id) > 0) {
-    return { kind: 'success', entryId: Number(data?.entry_id) };
+    return { kind: 'success', entryId: Number(data?.entry_id), twin: data?.twin === true };
   }
   const code = batch ? data?.error_code : data?.code;
   if (result?.success !== false || typeof code !== 'string') return protocolFailure();

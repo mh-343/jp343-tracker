@@ -5,6 +5,7 @@ import { entryPayloadKey } from '../entry-payload';
 import { asRecord, freshSyncState, normalizeEntrySync, selectSyncEntries, retryDelay, SYNC_DISPATCH_GAP_MS, SYNC_RETRY_BASE_MS } from '../sync-policy';
 import type { SyncOutcome } from '../sync-policy';
 import { isContextStillCurrent, type ServerRequestContext } from '../server-cache';
+import { markSecondCopy } from '../second-copy';
 
 export type SyncMetric = 'sync_legacy_stranded' | 'sync_legacy_recovered' | 'sync_entry_blocked';
 export type SyncCounts = Partial<Record<Platform, Partial<Record<SyncMetric, number>>>>;
@@ -154,6 +155,7 @@ export async function applySyncOutcomes(
     state.updatedAt = Date.now();
     let succeeded = 0;
     let failed = 0;
+    let newTwin = false;
     const byId = new Map(attempts.map(a => [a.entry.id, a]));
     for (const entry of pending) {
       const attempt = byId.get(entry.id);
@@ -164,6 +166,8 @@ export async function applySyncOutcomes(
       if (outcome.kind === 'success') {
         entry.synced = true;
         entry.syncedAt = new Date().toISOString();
+        // a resync of a known twin is not a new sighting
+        if (outcome.twin && entry.serverEntryId !== outcome.entryId) newTwin = true;
         entry.serverEntryId = outcome.entryId;
         entry.mergeResync = false;
         entry.lastSyncError = null;
@@ -186,6 +190,7 @@ export async function applySyncOutcomes(
       }
     }
     await writeQueue(pending, state);
+    if (newTwin) await markSecondCopy(context.ownerUserId);
     return { succeeded, failed };
   });
 }

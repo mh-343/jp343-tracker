@@ -39,6 +39,16 @@
 .sync-issue-row button { margin-top: 6px; }
 .sync-issue-list { margin-top: 8px; }
 .sync-issue-feedback { overflow-wrap: anywhere; }
+.notice-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.sync-issues .notice-close {
+  padding: 0 4px;
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 16px;
+  line-height: 1.1;
+}
+.sync-issues .notice-close:hover { color: var(--text-primary); }
 
 [data-theme="light"] {
   --bg-primary: #F5F5F7;

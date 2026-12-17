@@ -7,6 +7,7 @@ import { initThemeToggle, applyColorTheme } from '../../lib/theme';
 import { reportError, flushErrors } from '../../lib/error-reporter';
 import { renderPendingList } from './pending-list';
 import { createSyncIssues } from './sync-issues';
+import { initSecondCopyNotice } from './second-copy-notice';
 import { createTodayLive, type LiveDisplay } from './today-live';
 import { createPlayerCard } from './player-card';
 import { PLATFORM_ICONS } from '../../lib/platform-labels';
@@ -526,6 +527,7 @@ function syncPopupHeight(): void {
   popupHeight?.setSuspended(listHidden && !sessionsView.isFull());
 }
 
+const stopSecondCopyNotice = initSecondCopyNotice(document.getElementById('secondCopyNotice')!);
 const syncIssues = createSyncIssues(document.getElementById('syncIssues')!, () => _popupDayStartHour);
 const sessionsView = createSessionsView({
   expandBtn: document.getElementById('btnSessionsExpand') as HTMLButtonElement,
@@ -766,6 +768,7 @@ browser.storage.onChanged.addListener(onCachedStatsChanged);
 
 window.addEventListener('pagehide', () => {
   browser.storage.onChanged.removeListener(onCachedStatsChanged);
+  stopSecondCopyNotice();
   if (updateInterval) {
     clearInterval(updateInterval);
   }

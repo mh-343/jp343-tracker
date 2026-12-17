@@ -638,6 +638,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
 
 export const STORAGE_KEYS = {
   SYNC_QUEUE: 'jp343_extension_sync_queue',
+  SECOND_COPY: 'jp343_second_copy',
   PENDING: 'jp343_extension_pending',
   PENDING_VOTES: 'jp343_extension_pending_votes',
   DELETED_ENTRIES: 'jp343_deleted_entries',
