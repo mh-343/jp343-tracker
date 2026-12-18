@@ -514,6 +514,9 @@ export interface AnkiCollectionState {
   dirtyDays: string[];
   lastPushedAt: number | null;
   lastPushError?: string | null;
+  lastPullAt?: number;
+  fullPullVersion?: number;
+  fullPullTriedAt?: number;
 }
 
 export interface AnkiState {

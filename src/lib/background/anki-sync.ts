@@ -3,11 +3,14 @@ import { STORAGE_KEYS, DEFAULT_ANKI_STATE, DEFAULT_SETTINGS, ANKI_SCHEMA_VERSION
 import { getLocalDateString } from '../format-utils';
 import { withStorageLock } from '../storage-lock';
 import { resolveAjaxUrl } from '../auth-helpers';
-import { ensureConnected, getActiveProfile, getDeckNames, pullReviews, maturitySnapshot } from './anki-connect';
+import { ensureConnected, getActiveProfile, getDeckNames, pullReviews, pullAllReviews, maturitySnapshot } from './anki-connect';
 import type { Revlog } from './anki-connect';
 
 const WINDOW_DAYS = 14;
+const DAY_MS = 86_400_000;
 const MAX_DAY_SECONDS = 86400;
+const ANKI_FULL_PULL_VERSION = 1;
+const FULL_PULL_RETRY_MS = DAY_MS;
 const DEBUG = import.meta.env.DEV;
 const log = DEBUG ? console.log.bind(console) : (..._args: unknown[]) => {};
 
@@ -98,6 +101,9 @@ export async function setAnkiDecks(decks: string[]): Promise<AnkiState> {
       c.backfillDone = false;
       c.lastSyncId = 0;
       c.lastPushError = null;
+      delete c.lastPullAt;
+      delete c.fullPullVersion;
+      delete c.fullPullTriedAt;
     }
     await saveAnkiState(state);
   });
@@ -149,6 +155,58 @@ function aggregate(reviews: Revlog[], seen: Set<number>, dayStartHour: number): 
     perDay[day].seconds = Math.min(Math.round(perDay[day].seconds), MAX_DAY_SECONDS);
   }
   return perDay;
+}
+
+function dayStartMs(dateKey: string, dayStartHour: number): number {
+  const [year, month, day] = dateKey.split('-').map(Number);
+  return new Date(year, month - 1, day, dayStartHour).getTime();
+}
+
+function logicalDayStart(time: number, dayStartHour: number): number {
+  return dayStartMs(getLocalDateString(new Date(time), dayStartHour), dayStartHour);
+}
+
+// cardReviews returns ids above startID
+function windowStartId(now: number, lastPullAt: number | undefined, dayStartHour: number): number {
+  const recent = logicalDayStart(now - WINDOW_DAYS * DAY_MS, dayStartHour);
+  const since = lastPullAt ? logicalDayStart(lastPullAt, dayStartHour) : recent;
+  return Math.min(recent, since) - 1;
+}
+
+// Anki is the source; snapshot fields stay
+function mergeDay(prev: AnkiDay | undefined, fresh: AnkiDay): AnkiDay {
+  const next: AnkiDay = { ...fresh, newCards: (prev?.newCards ?? 0) + fresh.newCards };
+  if (typeof prev?.colMature === 'number') next.colMature = prev.colMature;
+  if (typeof prev?.colYoung === 'number') next.colYoung = prev.colYoung;
+  if (typeof prev?.colNew === 'number') next.colNew = prev.colNew;
+  return next;
+}
+
+async function markFullPullTried(profile: string, time: number): Promise<void> {
+  await withStorageLock(async () => {
+    const state = await loadAnkiState();
+    const col = state.collections[profile];
+    if (!col) return;
+    col.fullPullTriedAt = time;
+    await saveAnkiState(state);
+  });
+}
+
+async function pullCollection(
+  profile: string, known: AnkiCollectionState | undefined, decks: string[], now: number, dayStartHour: number
+): Promise<{ reviews: Revlog[]; full: boolean }> {
+  const windowId = windowStartId(now, known?.lastPullAt, dayStartHour);
+  if (!known?.backfillDone) return { reviews: await pullAllReviews(decks), full: true };
+  const repairDue = (known.fullPullVersion ?? 0) < ANKI_FULL_PULL_VERSION
+    && (!known.fullPullTriedAt || now - known.fullPullTriedAt >= FULL_PULL_RETRY_MS);
+  if (!repairDue) return { reviews: await pullReviews(decks, windowId), full: false };
+  await markFullPullTried(profile, now);
+  try {
+    return { reviews: await pullAllReviews(decks), full: true };
+  } catch (error) {
+    log('[JP343][anki] full pull failed, window only', error);
+    return { reviews: await pullReviews(decks, windowId), full: false };
+  }
 }
 
 // camelCase -> server snake_case
@@ -361,10 +419,10 @@ export async function syncAnki(): Promise<void> {
 
     const snapshot = await loadAnkiState();
     const known = snapshot.collections[profile];
-    // v1: full pull on first sync; chunked backfill is a follow-up
-    const startId = known?.backfillDone ? Date.now() - WINDOW_DAYS * 86400000 : 0;
-    const reviews = await pullReviews(decks, startId);
+    const pullStartedAt = Date.now();
+    const { reviews, full } = await pullCollection(profile, known, decks, pullStartedAt, dayStartHour);
     const maturity = await maturitySnapshot(initial.selectedDecks);   // current-state, attached to today
+    const recentKey = getLocalDateString(new Date(pullStartedAt - WINDOW_DAYS * DAY_MS), dayStartHour);
 
     let aborted = false;
     await withStorageLock(async () => {
@@ -374,10 +432,13 @@ export async function syncAnki(): Promise<void> {
       const seen = new Set(col.seenCardIds);
       const perDay = aggregate(reviews, seen, dayStartHour);
       col.seenCardIds = Array.from(seen);
+      const dirty = new Set(col.dirtyDays);
       for (const [day, agg] of Object.entries(perDay)) {
-        const prevNew = col.days[day]?.newCards ?? 0;
-        col.days[day] = { ...agg, newCards: prevNew + agg.newCards };  // accumulate genuinely-new
-        if (!col.dirtyDays.includes(day)) col.dirtyDays.push(day);
+        const prev = col.days[day];
+        const next = mergeDay(prev, agg);
+        col.days[day] = next;
+        const changed = !prev || JSON.stringify(toWireDay(day, prev)) !== JSON.stringify(toWireDay(day, next));
+        if (day >= recentKey || changed) dirty.add(day);
       }
       if (maturity) {
         const today = getLocalDateString(new Date(), dayStartHour);
@@ -385,9 +446,15 @@ export async function syncAnki(): Promise<void> {
         day.colMature = maturity.mature;
         day.colYoung = maturity.young;
         day.colNew = maturity.new;
-        if (!col.dirtyDays.includes(today)) col.dirtyDays.push(today);
+        dirty.add(today);
       }
+      col.dirtyDays = [...dirty];
       col.backfillDone = true;
+      col.lastPullAt = pullStartedAt;
+      if (full) {
+        col.fullPullVersion = ANKI_FULL_PULL_VERSION;
+        delete col.fullPullTriedAt;
+      }
       state.collections[profile] = col;
       state.activeCollection = profile;
       state.status = 'connected';

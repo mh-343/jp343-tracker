@@ -82,6 +82,18 @@ export async function pullReviews(decks: string[], startId: number, timeoutMs = 
   return reviews;
 }
 
+// whole history, one request per deck
+export async function pullAllReviews(decks: string[]): Promise<Revlog[]> {
+  const reviews: Revlog[] = [];
+  for (const deck of decks) {
+    const rows = await ankiInvoke<unknown>('cardReviews', { deck, startID: 0 }, PULL_TIMEOUT_MS);
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (Array.isArray(row) && row.length >= 9) reviews.push(row as Revlog);
+    }
+  }
+  return reviews;
+}
+
 export interface MaturitySnapshot { mature: number; young: number; new: number; }
 
 // deck-scoped maturity counts
