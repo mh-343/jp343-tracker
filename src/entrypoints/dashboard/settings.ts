@@ -233,8 +233,8 @@ function buildTrackingPanel(container: HTMLElement, settings: ExtensionSettings)
   ));
 
   section.appendChild(createToggleRow(
-    'Show active/passive detection',
-    'Active/passive bars and labels in stats, popup and session history',
+    'Show active/passive tagging',
+    'Shows active/passive bars, labels and the active time goal. While it\'s off, passive time counts in full on jp343.com and new podcast sessions aren\'t marked. Sessions are still marked in the background.',
     settings.showAttentionUi ?? true,
     async (val) => { await updateSettings({ showAttentionUi: val }); await setupSettings(); }
   ));
