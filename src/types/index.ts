@@ -354,7 +354,7 @@ export interface SettingsPullResponse {
 }
 
 export type ExtensionMessage =
-  | { type: 'VIDEO_PLAY'; platform: Platform; state: VideoState; tabId?: number }
+  | { type: 'VIDEO_PLAY'; platform: Platform; state: VideoState; tabId?: number; playStartedAt?: number }
   | { type: 'VIDEO_PAUSE'; platform: Platform; sessionId?: string }
   | { type: 'VIDEO_ENDED'; platform: Platform; state?: VideoState; sessionId?: string; videoId?: string }
   | { type: 'AD_START'; platform: Platform }
@@ -801,3 +801,5 @@ export const DEFAULT_PLATFORM_HEALTH: PlatformHealth = {
   pauseDebounced: 0,
   sessionIdRetry: 0
 };
+
+export type PlaySkipReason = 'disabled' | 'platform_off' | 'site_removed' | 'blocked' | 'music' | 'not_japanese';

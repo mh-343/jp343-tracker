@@ -1,6 +1,7 @@
 import type { TrackingSession, VideoState, PendingEntry, Platform, ActivityType, AttentionPreference, LangSignalSource } from '../types';
 import { PLATFORM_ACTIVITY_TYPE, SENSOR_VERSION, activityAllowsPassive } from '../types';
 import { countersToEntryFields, flushAttentionHold, focusMajorityIsPassive } from './attention';
+import { sessionStartTime } from './late-start';
 
 const DEBUG_MODE = import.meta.env.DEV;
 const log = DEBUG_MODE ? console.log.bind(console) : (..._args: unknown[]) => {};
@@ -75,7 +76,7 @@ export class TimeTracker {
     setInterval(() => this.tick(), 1000);
   }
 
-  startSession(videoState: VideoState, tabId?: number, activityTypeOverride?: ActivityType, attentionPreference: AttentionPreference = 'auto'): TrackingSession {
+  startSession(videoState: VideoState, tabId?: number, activityTypeOverride?: ActivityType, attentionPreference: AttentionPreference = 'auto', playStartedAt?: number): TrackingSession {
     const now = Date.now();
 
     if (this.session && this.session.url === videoState.url) {
@@ -123,7 +124,7 @@ export class TimeTracker {
       url: videoState.url,
       videoId: videoState.videoId,
       tabId: tabId || null,
-      startTime: now,
+      startTime: sessionStartTime(playStartedAt, now),
       accumulatedMs: 0,
       lastUpdate: now,
       isActive: true,

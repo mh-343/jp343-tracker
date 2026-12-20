@@ -8,7 +8,6 @@ import { applyAttentionSample } from './attention-machine';
 import { scheduleStatusBadgeUpdate } from '../badge-service';
 import { detectJapaneseEvidence, isJapaneseContent } from '../language-detection';
 import { fetchOembedTitle, isChannelInList } from '../youtube-utils';
-import { sameChannel } from '../channel-identity';
 import { getReaderState } from './reader-sync';
 import type { ReaderSource } from '../reader-sources';
 import { READER_SOURCE_LIST, readerOriginHost } from '../reader-sources';
@@ -186,11 +185,11 @@ export async function handleTrackingMessage(
       const settings = await context.loadSettings();
       if (!settings.enabled) {
         context.log('[JP343] Tracking disabled - ignoring VIDEO_PLAY');
-        return { success: true, skipped: true };
+        return { success: true, skipped: true, reason: 'disabled' };
       }
 
       if ('state' in message && message.state && typeof message.state === 'object') {
-        if (isPlatformDisabled(settings, message.state.platform)) return { success: true, skipped: true };
+        if (isPlatformDisabled(settings, message.state.platform)) return { success: true, skipped: true, reason: 'platform_off' };
         let customSiteGrantHost: string | null = null;
         if (message.state.platform === 'generic' && message.state.videoId?.startsWith('cs_')) {
           customSiteGrantHost = await allowedCustomSiteHost(
@@ -198,7 +197,7 @@ export async function handleTrackingMessage(
           );
           if (!customSiteGrantHost) {
             context.log('[JP343] Custom site removed - ignoring VIDEO_PLAY');
-            return { success: true, skipped: true };
+            return { success: true, skipped: true, reason: 'site_removed' };
           }
         }
         const channelId = message.state.channelId;
@@ -211,13 +210,13 @@ export async function handleTrackingMessage(
             });
           }
           context.log('[JP343] Channel blocked - ignoring VIDEO_PLAY:', channelId);
-          return { success: true, skipped: true, blocked: true };
+          return { success: true, skipped: true, blocked: true, reason: 'blocked' };
         }
 
         if (message.state.platform === 'spotify' && message.state.contentType) {
           if (!settings.spotifyContentTypes?.includes(message.state.contentType)) {
             context.log('[JP343] Spotify content type blocked:', message.state.contentType);
-            return { success: true, skipped: true, blocked: true };
+            return { success: true, skipped: true, blocked: true, reason: 'blocked' };
           }
         }
 
@@ -225,7 +224,7 @@ export async function handleTrackingMessage(
           setSkippedMusic(skippedMusicFrom(message.state));
           context.setLastSkippedChannel(null);
           context.log('[JP343] YouTube music skipped (opt-out)');
-          return { success: true, skipped: true, blocked: true };
+          return { success: true, skipped: true, blocked: true, reason: 'music' };
         }
 
         // recorded even when the filter is off
@@ -249,7 +248,7 @@ export async function handleTrackingMessage(
                 });
               }
               context.log('[JP343] Non-JP content skipped (track-only mode)');
-              return { success: true, skipped: true };
+              return { success: true, skipped: true, reason: 'not_japanese' };
             }
           }
         }
@@ -285,7 +284,8 @@ export async function handleTrackingMessage(
           if (customSiteName) message.state.title = customSiteName;
         }
         const tabId = ('tabId' in message ? message.tabId : undefined) || messageSender.tab?.id;
-        const session = tracker.startSession(message.state, tabId, undefined, settings.attentionPreference ?? 'auto');
+        const playStartedAt = 'playStartedAt' in message ? message.playStartedAt : undefined;
+        const session = tracker.startSession(message.state, tabId, undefined, settings.attentionPreference ?? 'auto', playStartedAt);
         if (!session.trackingMode) {
           session.trackingMode = settings.trackJapaneseOnly ? 'jp_only' : 'all';
         }
@@ -471,37 +471,6 @@ export async function handleTrackingMessage(
                 await context.saveSessionState(null);
                 scheduleStatusBadgeUpdate();
                 return { success: true, skipped: true };
-              }
-            }
-          }
-        }
-
-        if (
-          !tracker.getCurrentSession() &&
-          (message.state.originalTitle || message.state.audioLanguage) &&
-          isJapaneseGatedPlatform(message.state.platform) &&
-          !isPlatformDisabled(settings, message.state.platform) &&
-          message.state.isPlaying
-        ) {
-          if (settings.trackJapaneseOnly) {
-            const lastSkipped = context.getLastSkippedChannel();
-            const chId = message.state.channelId;
-            if (lastSkipped && chId && sameChannel(lastSkipped, { channelId: chId, channelUrl: message.state.channelUrl })) {
-              const isWhitelisted = isChannelInList(settings.whitelistedChannels, chId, message.state.channelUrl);
-              if (!isWhitelisted) {
-                const reEvalEvidence = await checkJapaneseVideo(message.state);
-                if (reEvalEvidence) {
-                  context.log('[JP343] Re-evaluation: original title is JP, starting session');
-                  context.setLastSkippedChannel(null);
-                  const tabId = ('tabId' in message ? message.tabId : undefined) || messageSender.tab?.id;
-                  const reEvalSession = tracker.startSession(message.state as VideoState, tabId, undefined, settings.attentionPreference ?? 'auto');
-                  if (!reEvalSession.trackingMode) {
-                    reEvalSession.trackingMode = settings.trackJapaneseOnly ? 'jp_only' : 'all';
-                  }
-                  // no session existed before startSession above
-                  tracker.updateSessionLangSignal(reEvalEvidence);
-                  scheduleStatusBadgeUpdate();
-                }
               }
             }
           }

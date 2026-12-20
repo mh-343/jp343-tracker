@@ -16,6 +16,7 @@ import { claimContentScript } from '../../lib/content-guard';
 import { sampleAttention } from '../../lib/attention';
 import { startAbsenceWatch } from '../../lib/absence-notice';
 import { playbackDeltaMs } from '../../lib/playback-delta';
+import { readPlayResponse, holdsPlaybackTime, type PlayGate } from '../../lib/late-start';
 import { collectUIState, startAdDebugObserver } from './debug-ui';
 import { readWatchOwner, ownerUrlFromPlayer, channelIdFromUrl } from './channel-owner';
 
@@ -60,6 +61,9 @@ export default defineContentScript({
     stopAbsenceWatch = startAbsenceWatch(() => currentSessionId);
     let currentSessionVideoId: string | null = null;
     let playGeneration = 0;
+    let playGate: PlayGate = 'idle';
+    let gateVideoId: string | null = null;
+    let playStartedAt = 0;
     let boundVideoEvents: Array<[string, EventListener]> = [];
     let boundVideoTarget: HTMLVideoElement | null = null;
 
@@ -131,24 +135,58 @@ export default defineContentScript({
       } catch { /* best-effort */ }
     }
 
-    function sendVideoPlay(state: VideoState): void {
+    function dropHeldTime(): void {
+      playGate = 'idle';
+      gateVideoId = null;
+      accumulatedDeltaMs = 0;
+    }
+
+    function resetDeltaUnlessHeld(videoId: string | null): void {
+      if (holdsPlaybackTime(playGate, gateVideoId, videoId)) return;
+      accumulatedDeltaMs = 0;
+    }
+
+    // a late retry must not be swallowed by the dedup window
+    function sendVideoPlay(state: VideoState, lateRetry = false): void {
       if (window.location.pathname.startsWith('/shorts/')) return;
       const now = Date.now();
-      if (now - lastVideoPlayTime < DEDUP_WINDOW_MS) return;
+      if (!lateRetry && now - lastVideoPlayTime < DEDUP_WINDOW_MS) return;
       lastVideoPlayTime = now;
       flushDelta();
-      accumulatedDeltaMs = 0;
+      if (!holdsPlaybackTime(playGate, gateVideoId, state.videoId)) {
+        accumulatedDeltaMs = 0;
+        playStartedAt = now;
+      }
       const generation = ++playGeneration;
       const requestedVideoId = state.videoId;
-      sendMessage('VIDEO_PLAY', { state }).then(response => {
+      sendMessage('VIDEO_PLAY', { state, playStartedAt }).then(response => {
         if (generation !== playGeneration) return;
-        if (response && typeof response === 'object' && 'sessionId' in response) {
-          currentSessionId = (response as { sessionId: string }).sessionId;
+        const outcome = readPlayResponse(response);
+        if (!outcome) return;
+        playGate = outcome.gate;
+        gateVideoId = requestedVideoId;
+        if (outcome.sessionId) {
+          currentSessionId = outcome.sessionId;
           currentSessionVideoId = requestedVideoId;
+          flushDelta();
+          return;
         }
+        currentSessionId = null;
+        currentSessionVideoId = null;
+        if (outcome.gate === 'excluded') accumulatedDeltaMs = 0;
+        else if (!lateRetry) retryLateStart();
       });
       sendDiagnostic('video_play_sent');
       sendDiagnostic(state.title && state.title !== 'YouTube Video' ? 'metadata_found' : 'metadata_missing');
+    }
+
+    function retryLateStart(): void {
+      if (playGate !== 'waiting') return;
+      const state = getCurrentVideoState();
+      if (!state || !state.isPlaying || state.isAd) return;
+      if (!holdsPlaybackTime(playGate, gateVideoId, state.videoId)) return;
+      if (!isLikelyJapaneseVideo(state)) return;
+      sendVideoPlay(state, true);
     }
 
     function sendVideoEnded(): void {
@@ -214,7 +252,10 @@ export default defineContentScript({
         const prev = useOriginalTitles;
         useOriginalTitles = changes[STORAGE_KEYS.SETTINGS].newValue.useOriginalTitles ?? false;
         trackJapaneseOnly = changes[STORAGE_KEYS.SETTINGS].newValue.trackJapaneseOnly ?? true;
+        const allowedBefore = JSON.stringify(whitelistedChannels);
         whitelistedChannels = changes[STORAGE_KEYS.SETTINGS].newValue.whitelistedChannels ?? [];
+        // allowing a channel counts from the click on
+        if (playGate === 'waiting' && JSON.stringify(whitelistedChannels) !== allowedBefore) dropHeldTime();
         blockedChannels = changes[STORAGE_KEYS.SETTINGS].newValue.blockedChannels ?? [];
         const settingsValue = changes[STORAGE_KEYS.SETTINGS].newValue as ExtensionSettings;
         if (useOriginalTitles !== prev) onOriginalTitleSettingChanged();
@@ -362,6 +403,7 @@ export default defineContentScript({
       }
       if (gotSignal) {
         originalTitleResponsePending = false;
+        retryLateStart();
         const state = getCurrentVideoState();
         if (state && state.isPlaying && !state.isAd) {
           sendMessage('VIDEO_STATE_UPDATE', { state });
@@ -463,6 +505,7 @@ export default defineContentScript({
             type: 'WHITELIST_CHANNEL',
             channel: { ...channelMsg, whitelistedAt: new Date().toISOString() }
           }).then(() => {
+            dropHeldTime();
             const freshState = getCurrentVideoState();
             if (freshState && freshState.isPlaying && !freshState.isAd) {
               sendVideoPlay(freshState);
@@ -582,7 +625,7 @@ export default defineContentScript({
         lastVideoTime = video.currentTime;
         lastTickAt = performance.now();
         flushDelta();
-        accumulatedDeltaMs = 0;
+        resetDeltaUnlessHeld(getVideoId());
         if (DEBUG_MODE) debugLog('VIDEO_PLAY', '=== VIDEO PLAY EVENT ===', collectUIState(isCurrentlyAd, extensionContextValid));
         requestOriginalTitle(getVideoId());
         const state = getCurrentVideoState();
@@ -595,6 +638,7 @@ export default defineContentScript({
             const freshState = getCurrentVideoState();
             if (freshState && freshState.title !== initialTitle) {
               log('[JP343] Title updated:', initialTitle, '->', freshState.title);
+              retryLateStart();
               sendMessage('VIDEO_STATE_UPDATE', { state: freshState });
             }
           }, 1500));
@@ -668,7 +712,7 @@ export default defineContentScript({
         lastVideoTime = video.currentTime;
         lastTickAt = performance.now();
         flushDelta();
-        accumulatedDeltaMs = 0;
+        resetDeltaUnlessHeld(getVideoId());
         const state = getCurrentVideoState();
         if (state && !state.isAd) {
           sendVideoPlay(state);
@@ -704,6 +748,7 @@ export default defineContentScript({
       if (stateUpdateInterval) return;
       stateUpdateInterval = setInterval(() => {
         if (!isExtensionContextValid()) return;
+        retryLateStart();
         const state = getCurrentVideoState();
         if (state && state.isPlaying && !state.isAd) {
           sendMessage('VIDEO_STATE_UPDATE', { state });
@@ -804,6 +849,8 @@ export default defineContentScript({
           flushDelta();
           sendVideoEnded();
         }
+        dropHeldTime();
+        playGeneration++;
 
         hideTrackingToast();
         hideDifficultyChip();
