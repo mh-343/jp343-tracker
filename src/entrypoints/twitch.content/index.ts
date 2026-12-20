@@ -6,6 +6,7 @@ import { sampleAttention } from '../../lib/attention';
 import { startAbsenceWatch } from '../../lib/absence-notice';
 import { parseChannelLogin, parseVodId, parseTwitchMetaEvent, type TwitchMetaEvent } from './twitch-parsers';
 import { playbackDeltaMs } from '../../lib/playback-delta';
+import { readPlayResponse } from '../../lib/late-start';
 
 export default defineContentScript({
   matches: ['*://*.twitch.tv/*'],
@@ -87,9 +88,8 @@ export default defineContentScript({
       accumulatedDeltaMs = 0;
       tracking = true;
       sendMessage('VIDEO_PLAY', { state }).then(response => {
-        if (response && typeof response === 'object' && 'sessionId' in response) {
-          currentSessionId = (response as { sessionId: string }).sessionId;
-        }
+        const outcome = readPlayResponse(response);
+        if (outcome) currentSessionId = outcome.sessionId;
       });
       sendDiagnostic('video_play_sent');
       syncAdState();
@@ -360,7 +360,9 @@ export default defineContentScript({
         currentVideoElement.play();
       }
       if (message?.type === 'TAB_ACTIVATED') {
-        pickUpVideo();
+        // a skipped start is asked again, e.g. after Allow
+        if (tracking && !currentSessionId) attemptTrack();
+        else pickUpVideo();
       }
       return undefined;
     });
