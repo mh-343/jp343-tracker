@@ -29,6 +29,8 @@ async function applyAuthCommit(commit: AuthCommitResult, context: BackgroundMess
   if (!state.extApiToken) return;
   await context.pullAndMergeSettingsFromServer().catch(() => {});
   flushCustomSiteRenames({ saveSessionState: context.saveSessionState }).catch(() => {});
+  // the page that signed in reloads and cannot ask for this
+  if (commit.identityChanged) context.syncEntriesDirect().catch(() => {});
 }
 
 async function finalizeActiveSession(context: BackgroundMessageContext, reason: string): Promise<void> {

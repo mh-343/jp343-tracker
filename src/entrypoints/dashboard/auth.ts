@@ -127,6 +127,8 @@ export async function doRegister(email: string, password: string): Promise<{ suc
 
     if (result.success && typeof result.data === 'object' && result.data?.nonce) {
       const data = result.data;
+      // the account change reloads this page
+      void browser.tabs.create({ url: 'https://jp343.com/my-account/' });
       const committed = await commitAuthToBackground(
         'authoritative',
         buildUserState(data),
@@ -272,7 +274,6 @@ export function setupAuthUI(): void {
       emailInput.value = '';
       passInput.value = '';
       gdprInput.checked = false;
-      browser.tabs.create({ url: 'https://jp343.com/my-account/' });
       requestRefresh();
     } else {
       if (errorEl) errorEl.textContent = error || 'Registration failed';
