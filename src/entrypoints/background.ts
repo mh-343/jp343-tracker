@@ -1,4 +1,7 @@
-import { tracker, generateProjectId, sensorEntryFields, attentionEntryFields } from '../lib/time-tracker';
+import { setSkippedMusic } from '../lib/background/skipped-music';
+import { bindTrackingTransition } from '../lib/background/auth-recovery';
+import { initializeTracking, planTrackingChange, trackingScope, pruneTrackingCache, withTrackingOperation } from '../lib/background/tracking-store';
+import { tracker, sessionEntry } from '../lib/time-tracker';
 import { createEntrySync } from '../lib/background/entry-sync';
 import { syncDiagnosticsAllowed as isDiagnosticsAllowed, acknowledgeSyncCounts } from '../lib/background/sync-queue';
 import { maybeFireStreakRiskNotification } from '../lib/background/streak-notification';
@@ -74,6 +77,8 @@ import { flushDifficultyContrib } from '../lib/background/difficulty-contrib';
 import { initAbsence } from '../lib/background/absence';
 
 export default defineBackground(() => {
+  const migrated = initializeTracking();
+  bindTrackingTransition(planTrackingChange, withTrackingOperation);
   const DEBUG_MODE = import.meta.env.DEV;
   const log = DEBUG_MODE ? console.log.bind(console) : (..._args: unknown[]) => {};
 
@@ -213,6 +218,11 @@ export default defineBackground(() => {
       cachedSettings = changes[STORAGE_KEYS.SETTINGS].newValue
         ? { ...changes[STORAGE_KEYS.SETTINGS].newValue }
         : null;
+    }
+    if (area === 'local' && changes[STORAGE_KEYS.TRACKING_SCOPE]) {
+      lastSkippedChannel = null;
+      setSkippedMusic(null);
+      scheduleStatusBadgeUpdate();
     }
     if (area === 'local' && changes[STORAGE_KEYS.USER]) {
       const oldUser = changes[STORAGE_KEYS.USER].oldValue as JP343UserState | undefined;
@@ -385,7 +395,7 @@ export default defineBackground(() => {
   initServerSessionReconcile({ log, loadSettings });
   initServerStatsCache({ onAuthFailure, onAuthSuccess });
   initServerDelete({ log, loadSettings });
-  setServerCacheStartupBarrier(reconcileConfirmedDeletes());
+  setServerCacheStartupBarrier(migrated.then(reconcileConfirmedDeletes));
 
   (async () => {
     if (await isDiagnosticsAllowed()) {
@@ -400,7 +410,7 @@ export default defineBackground(() => {
 
   async function savePendingEntry(entry: PendingEntry, bypassMusicSkip = false): Promise<SavePendingResult> {
     const result = await withStatsUpdate(() => storePendingEntry(entry, bypassMusicSkip, { loadSettings, log }));
-    await triggerSync();
+    void triggerSync();
     return result;
   }
 
@@ -454,6 +464,7 @@ export default defineBackground(() => {
   void syncAnki();
 
   browser.alarms.onAlarm.addListener(async (alarm) => {
+    await recoveryReady;
     if (alarm.name === 'jp343-auto-sync-retry') {
       void syncAnki();
       await triggerSync();
@@ -481,6 +492,7 @@ export default defineBackground(() => {
       await withStorageLock(async () => {
         const pending = await loadPendingEntries();
         const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+        await pruneTrackingCache(cutoff);
         const cleaned = pending.filter(e =>
           !e.synced || !e.syncedAt || new Date(e.syncedAt).getTime() > cutoff
         );
@@ -490,7 +502,7 @@ export default defineBackground(() => {
         }
       }).catch(() => {});
     }
-    if (alarm.name === 'jp343-check') {
+    if (alarm.name === 'jp343-check') return withTrackingOperation(async () => {
       const session = tracker.getCurrentSession();
       if (session) {
         await saveSessionState(session);
@@ -509,12 +521,16 @@ export default defineBackground(() => {
 
       const pending = await loadPendingEntries();
       log('[JP343] Periodic check - Pending entries:', pending.length);
-    }
+    });
   });
 
   async function saveSessionState(session: TrackingSession | null): Promise<void> {
     try {
-      await browser.storage.local.set({ [STORAGE_KEYS.SESSION]: session });
+      await withStorageLock(async () => {
+        if (tracker.getCurrentSession() !== session) return;
+        if (session) session.trackingOwner ??= trackingScope().owner;
+        await browser.storage.local.set({ [STORAGE_KEYS.SESSION]: session });
+      });
     } catch (error) {
       log('[JP343] Failed to save session state:', error);
     }
@@ -531,9 +547,10 @@ export default defineBackground(() => {
   initBadgeService(loadSettings);
   scheduleStatusBadgeUpdate();
 
-  let resolveRecovery: () => void;
-  const recoveryReady = new Promise<void>(r => { resolveRecovery = r; });
-  Promise.allSettled([recoverSession(), initAbsence()]).finally(() => resolveRecovery());
+  const recoveryReady = withTrackingOperation(async () => {
+    await recoverSession();
+    await initAbsence();
+  });
 
   browser.runtime.onInstalled.addListener((details) => {
     if (details.reason !== 'update') return;
@@ -631,6 +648,7 @@ export default defineBackground(() => {
       return;
     }
 
+    if (savedSession.trackingOwner !== trackingScope().owner) return;
     const sessionAge = Date.now() - savedSession.lastUpdate;
 
     if (sessionAge < MAX_RESTORE_AGE_MS) {
@@ -658,33 +676,8 @@ export default defineBackground(() => {
         } catch {
           log('[JP343] Recovery: Tab gone - finalizing session');
           if (savedSession.accumulatedMs >= 60000) {
-            const durationMinutes = savedSession.accumulatedMs / 60000;
-            const projectId = generateProjectId(savedSession.platform, savedSession.title, savedSession.videoId);
-            const entry: PendingEntry = {
-              id: savedSession.id,
-              date: new Date(savedSession.startTime).toISOString(),
-              duration_min: durationMinutes,
-              project: savedSession.title,
-              project_id: projectId,
-              platform: savedSession.platform,
-              source: 'extension',
-              url: savedSession.url,
-              thumbnail: savedSession.thumbnailUrl,
-              synced: false,
-              syncedAt: null,
-              syncAttempts: 0,
-              lastSyncError: null,
-              channelId: savedSession.channelId,
-              channelName: savedSession.channelName,
-              channelUrl: savedSession.channelUrl,
-              activityType: savedSession.activityType,
-              langSignal: savedSession.langSignal,
-              langSignalSrc: savedSession.langSignalSrc,
-              serverEntryId: null,
-              ...sensorEntryFields(savedSession),
-              ...attentionEntryFields(savedSession)
-            };
-            await savePendingEntry(entry);
+            const result = await savePendingEntry(sessionEntry(savedSession));
+            if (result === 'error') throw new Error('Session recovery failed');
           }
           await saveSessionState(null);
           scheduleStatusBadgeUpdate();
@@ -709,45 +702,17 @@ export default defineBackground(() => {
       return;
     }
 
-    const durationMinutes = savedSession.accumulatedMs / 60000;
-
-    const projectId = generateProjectId(savedSession.platform, savedSession.title, savedSession.videoId);
-
-    const entry: PendingEntry = {
-      id: savedSession.id,
-      date: new Date(savedSession.startTime).toISOString(),
-      duration_min: durationMinutes,
-      project: savedSession.title,
-      project_id: projectId,
-      platform: savedSession.platform,
-      source: 'extension',
-      url: savedSession.url,
-      thumbnail: savedSession.thumbnailUrl,
-      synced: false,
-      syncedAt: null,
-      syncAttempts: 0,
-      lastSyncError: null,
-      channelId: savedSession.channelId,
-      channelName: savedSession.channelName,
-      channelUrl: savedSession.channelUrl,
-      activityType: savedSession.activityType,
-      langSignal: savedSession.langSignal,
-      langSignalSrc: savedSession.langSignalSrc,
-      serverEntryId: null,
-      ...sensorEntryFields(savedSession),
-      ...attentionEntryFields(savedSession)
-    };
-
-    await savePendingEntry(entry);
+    const entry = sessionEntry(savedSession);
+    if (await savePendingEntry(entry) === 'error') throw new Error('Session recovery failed');
     await saveSessionState(null);
-    log('[JP343] Recovery: Previous session recovered:', entry.project, durationMinutes, 'min');
+    log('[JP343] Recovery: Previous session recovered:', entry.project, entry.duration_min, 'min');
     } catch (error) {
       log('[JP343] Error during session recovery:', error);
-      await saveSessionState(null);
+      throw error;
     }
   }
 
-  migrateHourlyMinutes().catch(() => {});
+  void migrated.then(() => withStorageLock(migrateHourlyMinutes)).catch(() => {});
   fetchAndCacheServerStats(true);
   fetchAndCacheServerSessions(true);
 
@@ -756,12 +721,12 @@ export default defineBackground(() => {
 
   // Readers: reconcile runtime registration
   for (const source of READER_SOURCE_LIST) {
-    syncReaderRegistration(source).catch(() => {});
+    migrated.then(() => syncReaderRegistration(source)).catch(() => {});
   }
 
   syncCustomSitesRegistration().catch(() => {});
 
-  void seedDailyMinutesByActivity();
+  void migrated.then(() => seedDailyMinutesByActivity());
   (async function migrateLocalHubBgFlag(): Promise<void> {
     const flagRes = await browser.storage.local.get(STORAGE_KEYS.MIGRATED_HUB_BG);
     if (flagRes[STORAGE_KEYS.MIGRATED_HUB_BG]) return;
@@ -808,73 +773,77 @@ export default defineBackground(() => {
   createAlarmSafe('jp343-check', { periodInMinutes: 5 });
 
   browser.tabs.onRemoved.addListener(async (tabId) => {
-    await recoveryReady;
-    const session = tracker.getCurrentSession();
-    if (session && session.tabId === tabId) {
-      log('[JP343] Tab closed - saving session');
-      const entry = tracker.finalizeSession();
-      if (entry) {
-        await savePendingEntry(entry);
+    return withTrackingOperation(async () => {
+      await recoveryReady;
+      const session = tracker.getCurrentSession();
+      if (session && session.tabId === tabId) {
+        log('[JP343] Tab closed - saving session');
+        const entry = tracker.finalizeSession();
+        if (entry) {
+          await savePendingEntry(entry);
+        }
+        await saveSessionState(null);
+        scheduleStatusBadgeUpdate();
       }
-      await saveSessionState(null);
-      scheduleStatusBadgeUpdate();
-    }
+    });
   });
 
   browser.tabs.onUpdated.addListener(async (tabId, changeInfo, _tab) => {
-    if (!changeInfo.url) return;
-    await recoveryReady;
+    return withTrackingOperation(async () => {
+      if (!changeInfo.url) return;
+      await recoveryReady;
 
-    const session = tracker.getCurrentSession();
-    if (!session || session.tabId !== tabId) return;
+      const session = tracker.getCurrentSession();
+      if (!session || session.tabId !== tabId) return;
 
-    if (session.platform === 'generic') {
-      try {
-        const sessionDomain = new URL(session.url).hostname;
-        const newDomain = new URL(changeInfo.url).hostname;
-        if (sessionDomain !== newDomain) {
-          log('[JP343] Domain changed - saving custom site session');
+      if (session.platform === 'generic') {
+        try {
+          const sessionDomain = new URL(session.url).hostname;
+          const newDomain = new URL(changeInfo.url).hostname;
+          if (sessionDomain !== newDomain) {
+            log('[JP343] Domain changed - saving custom site session');
+            const entry = tracker.finalizeSession();
+            if (entry) {
+              await savePendingEntry(entry);
+            }
+            await saveSessionState(null);
+            scheduleStatusBadgeUpdate();
+          } else {
+            tracker.updateSessionUrl(changeInfo.url);
+            const updatedSession = tracker.getCurrentSession();
+            await saveSessionState(updatedSession);
+            log('[JP343] Navigation within domain - session continues');
+          }
+        } catch {
           const entry = tracker.finalizeSession();
           if (entry) {
             await savePendingEntry(entry);
           }
           await saveSessionState(null);
           scheduleStatusBadgeUpdate();
-        } else {
-          tracker.updateSessionUrl(changeInfo.url);
-          const updatedSession = tracker.getCurrentSession();
-          await saveSessionState(updatedSession);
-          log('[JP343] Navigation within domain - session continues');
         }
-      } catch {
-        const entry = tracker.finalizeSession();
-        if (entry) {
-          await savePendingEntry(entry);
+      } else {
+        const platformDomains: Record<string, RegExp> = {
+          youtube: /youtube\.com/,
+          netflix: /netflix\.com/,
+          crunchyroll: /crunchyroll\.com/,
+          primevideo: /primevideo\.com|amazon\.\w+/,
+          disneyplus: /disneyplus\.com/,
+          spotify: /open\.spotify\.com/,
+          asbplayer: /app\.asbplayer\.dev/,
+        };
+        const samePlatform = platformDomains[session.platform]?.test(changeInfo.url);
+        if (!samePlatform) {
+          log('[JP343] Navigated away from platform - saving session');
+          const entry = tracker.finalizeSession();
+          if (entry) {
+            await savePendingEntry(entry);
+          }
+          await saveSessionState(null);
+          scheduleStatusBadgeUpdate();
         }
-        await saveSessionState(null);
-        scheduleStatusBadgeUpdate();
       }
-    } else {
-      const platformDomains: Record<string, RegExp> = {
-        youtube: /youtube\.com/,
-        netflix: /netflix\.com/,
-        crunchyroll: /crunchyroll\.com/,
-        primevideo: /primevideo\.com|amazon\.\w+/,
-        disneyplus: /disneyplus\.com/,
-        spotify: /open\.spotify\.com/,
-        asbplayer: /app\.asbplayer\.dev/,
-      };
-      const samePlatform = platformDomains[session.platform]?.test(changeInfo.url);
-      if (!samePlatform) {
-        log('[JP343] Navigated away from platform - saving session');
-        const entry = tracker.finalizeSession();
-        if (entry) {
-          await savePendingEntry(entry);
-        }
-        await saveSessionState(null);
-        scheduleStatusBadgeUpdate();
-      }
-    }
+    });
   });
 
   browser.tabs.onActivated.addListener(async (activeInfo) => {

@@ -1,3 +1,4 @@
+import { withTrackingOperation } from './tracking-store';
 import type { PendingEntry, SavePendingResult, TrackingSession } from '../../types';
 import { tracker } from '../time-tracker';
 import { scheduleStatusBadgeUpdate } from '../badge-service';
@@ -16,16 +17,18 @@ export async function finalizeRevokedCustomSession(
   origins: string[],
   deps: Pick<PermissionListenerDeps, 'savePendingEntry' | 'saveSessionState'>
 ): Promise<void> {
-  const session = tracker.getCurrentSession();
-  if (!session || session.platform !== 'generic') return;
-  const hosts: string[] = [];
-  try { hosts.push(new URL(session.url).hostname); } catch { /* grant host below */ }
-  if (session.customSiteGrantHost) hosts.push(session.customSiteGrantHost);
-  if (!hosts.some(host => originsIncludeHost(origins, host))) return;
-  const entry = tracker.finalizeSession();
-  if (entry) await deps.savePendingEntry(entry);
-  await deps.saveSessionState(null);
-  scheduleStatusBadgeUpdate();
+  return withTrackingOperation(async () => {
+    const session = tracker.getCurrentSession();
+    if (!session || session.platform !== 'generic') return;
+    const hosts: string[] = [];
+    try { hosts.push(new URL(session.url).hostname); } catch { /* grant host below */ }
+    if (session.customSiteGrantHost) hosts.push(session.customSiteGrantHost);
+    if (!hosts.some(host => originsIncludeHost(origins, host))) return;
+    const entry = tracker.finalizeSession();
+    if (entry) await deps.savePendingEntry(entry);
+    await deps.saveSessionState(null);
+    scheduleStatusBadgeUpdate();
+  });
 }
 
 export function initPermissionListeners(deps: PermissionListenerDeps): void {

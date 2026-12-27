@@ -1,10 +1,11 @@
+import { trackingScope } from './tracking-store';
 import type { PendingEntry, Platform, ExtensionSettings } from '../../types';
 import { STORAGE_KEYS, PLATFORM_ACTIVITY_TYPE } from '../../types';
 import { withStorageLock } from '../storage-lock';
 import { entryPayloadKey } from '../entry-payload';
 import { asRecord, freshSyncState, normalizeEntrySync, selectSyncEntries, retryDelay, SYNC_DISPATCH_GAP_MS, SYNC_RETRY_BASE_MS } from '../sync-policy';
 import type { SyncOutcome } from '../sync-policy';
-import { isContextStillCurrent, type ServerRequestContext } from '../server-cache';
+import { isCredentialStillCurrent, isContextStillCurrent, type ServerRequestContext } from '../server-cache';
 import { markSecondCopy } from '../second-copy';
 
 export type SyncMetric = 'sync_legacy_stranded' | 'sync_legacy_recovered' | 'sync_entry_blocked';
@@ -72,6 +73,7 @@ async function normalizeQueue(pending: PendingEntry[], state: SyncQueueState, no
   const allowed = await syncDiagnosticsAllowed();
   if (!allowed) state.counts = {};
   for (const entry of pending) {
+    if (entry.trackingOwner !== trackingScope().owner) continue;
     const legacy = !entry.synced && entry.syncState?.version !== 1 && entry.syncAttempts >= 10;
     normalizeEntrySync(entry, now);
     if (legacy && allowed) countEvent(state, entry.platform, 'sync_legacy_stranded');
@@ -100,6 +102,9 @@ export async function prepareSyncQueue(): Promise<void> {
 
 export async function reserveSyncAttempts(context: ServerRequestContext, internal = false): Promise<{ attempts: SyncAttempt[]; single: boolean; deferredUntil: number }> {
   return withStorageLock(async () => {
+    if (!await isContextStillCurrent(context) || !await isCredentialStillCurrent(context)) {
+      return { attempts: [], single: false, deferredUntil: 0 };
+    }
     const now = Date.now();
     const pending = await readSyncPending();
     const state = await readSyncQueue();
@@ -107,7 +112,9 @@ export async function reserveSyncAttempts(context: ServerRequestContext, interna
     await normalizeQueue(pending, state, now);
     const single = state.singleUntil > now;
     const deferredUntil = Math.max(state.serverNotBefore, internal ? 0 : state.notBefore);
-    const selected = deferredUntil > now || !await isContextStillCurrent(context) ? [] : selectSyncEntries(pending, now, single ? 3 : 50);
+    const owned = pending.filter(e => e.trackingOwner === `account:${context.ownerUserId}`
+      && (e.duration_min >= 1 || e.platform === 'ttu' || e.platform === 'mokuro'));
+    const selected = deferredUntil > now ? [] : selectSyncEntries(owned, now, single ? 3 : 50);
     const attempts = selected.map(entry => {
       const previous = structuredClone(entry);
       const attemptId = crypto.randomUUID();
@@ -132,7 +139,7 @@ export async function releaseSyncAttempts(attempts: SyncAttempt[], context: Serv
     const byId = new Map(attempts.map(a => [a.entry.id, a]));
     for (const entry of pending) {
       const attempt = byId.get(entry.id);
-      if (attempt && entry.syncState?.attemptId === attempt.attemptId && entryPayloadKey(entry) === entryPayloadKey(attempt.entry)) {
+      if (attempt && entry.trackingOwner === attempt.entry.trackingOwner && entry.syncState?.attemptId === attempt.attemptId && entryPayloadKey(entry) === entryPayloadKey(attempt.entry)) {
         entry.syncState = attempt.previous.syncState;
       }
     }
@@ -146,7 +153,7 @@ export async function applySyncOutcomes(
   attempts: SyncAttempt[], outcomes: Map<string, SyncOutcome>, context: ServerRequestContext, serverNotBefore = 0
 ): Promise<{ succeeded: number; failed: number }> {
   return withStorageLock(async () => {
-    if (!await isContextStillCurrent(context)) return { succeeded: 0, failed: 0 };
+    if (!await isContextStillCurrent(context) || !await isCredentialStillCurrent(context)) return { succeeded: 0, failed: 0 };
     const pending = await readSyncPending();
     const state = await readSyncQueue();
     const allowed = await syncDiagnosticsAllowed();
@@ -160,7 +167,7 @@ export async function applySyncOutcomes(
     for (const entry of pending) {
       const attempt = byId.get(entry.id);
       const outcome = outcomes.get(entry.id);
-      if (!attempt || !outcome || entry.synced || entry.syncState?.attemptId !== attempt.attemptId) continue;
+      if (!attempt || entry.trackingOwner !== attempt.entry.trackingOwner || !outcome || entry.synced || entry.syncState?.attemptId !== attempt.attemptId) continue;
       if (entryPayloadKey(entry) !== entryPayloadKey(attempt.entry)) continue;
       const sync = entry.syncState;
       if (outcome.kind === 'success') {
@@ -203,7 +210,7 @@ export async function retryPendingSync(entryIds?: string[]): Promise<void> {
     const ids = entryIds ? new Set(entryIds) : null;
     let requested = false;
     for (const entry of pending) {
-      if (!entry.synced && entry.syncState?.status === 'retry' && (!ids || ids.has(entry.id))) {
+      if (entry.trackingOwner === trackingScope().owner && !entry.synced && entry.syncState?.status === 'retry' && (!ids || ids.has(entry.id))) {
         entry.syncState.nextAttemptAt = 0;
         requested = true;
       }
@@ -213,8 +220,9 @@ export async function retryPendingSync(entryIds?: string[]): Promise<void> {
   });
 }
 
-export async function acknowledgeSyncCounts(sent: SyncCounts): Promise<void> {
+export async function acknowledgeSyncCounts(sent: SyncCounts, revision?: string): Promise<void> {
   await withStorageLock(async () => {
+    if (revision && revision !== trackingScope().revision) return;
     const state = await readSyncQueue();
     if (!await syncDiagnosticsAllowed()) state.counts = {};
     else for (const platform of Object.keys(sent) as Platform[]) {

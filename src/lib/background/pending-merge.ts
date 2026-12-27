@@ -21,6 +21,7 @@ export function findMergeTarget(
   const entryDay = getLocalDateString(new Date(entry.date), dayStartHour);
   const isReaderEntry = !!readerForPlatform(entry.platform);
   return pending.find(e =>
+    entry.trackingOwner !== 'legacy' && e.trackingOwner === entry.trackingOwner &&
     e.project_id === entry.project_id &&
     (isReaderEntry || e.project === entry.project) &&
     e.duration_min + entry.duration_min <= MAX_ENTRY_MIN &&
@@ -52,9 +53,7 @@ export function applyMergeUpdate(mergeTarget: PendingEntry, entry: PendingEntry)
   if (source && entry.project && !source.fallbackNameRe.test(entry.project)) {
     mergeTarget.project = entry.project;
   }
-  if (entry.platform === 'mpchc') {
-    mergeTarget.mergedSessionIds = [...(mergeTarget.mergedSessionIds ?? []), entry.id];
-  }
+  mergeTarget.mergedSessionIds = [...(mergeTarget.mergedSessionIds ?? []), entry.id];
   mergeTarget.duration_min += entry.duration_min;
   if (hasAttentionCounters(entry)) {
     mergeTarget.attnFocusSec = (mergeTarget.attnFocusSec ?? 0) + (entry.attnFocusSec ?? 0);

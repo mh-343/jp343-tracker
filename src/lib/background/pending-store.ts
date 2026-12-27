@@ -1,10 +1,11 @@
+import { trackingScope } from './tracking-store';
 import type { ExtensionSettings, PendingEntry, SavePendingResult } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import { withStorageLock } from '../storage-lock';
 import { readSyncPending } from './sync-queue';
 import { shouldSkipYoutubeMusic } from '../youtube-music';
 import { updateBadge } from '../badge-service';
-import { attentionRetagBefore, updateStats, type AttentionRetagMove } from './stats-managers';
+import { attentionRetagBefore, statsWithEntry, type AttentionRetagMove } from './stats-managers';
 import { findMergeTarget, applyMergeUpdate } from './pending-merge';
 
 interface PendingStoreDeps {
@@ -21,8 +22,9 @@ export async function storePendingEntry(
   let mergeMove: AttentionRetagMove | undefined;
   const result = await withStorageLock<SavePendingResult>(async () => {
     try {
+      if (entry.trackingOwner !== trackingScope().owner) return 'error';
       const pending = await readSyncPending();
-      if (pending.some(e => e.id === entry.id || (entry.platform === 'mpchc' && e.mergedSessionIds?.includes(entry.id)))) return 'duplicate';
+      if (pending.some(e => e.id === entry.id || e.mergedSessionIds?.includes(entry.id))) return 'duplicate';
 
       const settings = await deps.loadSettings();
       if (!bypassMusicSkip && shouldSkipYoutubeMusic(entry, settings)) return 'skipped';
@@ -33,14 +35,14 @@ export async function storePendingEntry(
           const before = attentionRetagBefore(mergeTarget);
           applyMergeUpdate(mergeTarget, entry);
           mergeMove = { entry: { ...mergeTarget }, before };
-          await browser.storage.local.set({ [STORAGE_KEYS.PENDING]: pending });
+          await browser.storage.local.set({ [STORAGE_KEYS.PENDING]: pending, [STORAGE_KEYS.STATS]: await statsWithEntry(entry, mergeMove) });
           deps.log('[JP343] Session merged. Total:', mergeTarget.duration_min.toFixed(1), 'min');
           return 'merged';
         }
       }
 
       pending.push(entry);
-      await browser.storage.local.set({ [STORAGE_KEYS.PENDING]: pending });
+      await browser.storage.local.set({ [STORAGE_KEYS.PENDING]: pending, [STORAGE_KEYS.STATS]: await statsWithEntry(entry) });
       deps.log('[JP343] Entry saved. Pending:', pending.length);
       updateBadge();
       return 'saved';
@@ -49,6 +51,5 @@ export async function storePendingEntry(
       return 'error';
     }
   });
-  if (result === 'saved' || result === 'merged') await updateStats(entry, result === 'merged' ? mergeMove : undefined);
   return result;
 }

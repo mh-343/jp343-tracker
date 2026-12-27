@@ -1,3 +1,4 @@
+import { trackingScope } from './tracking-store';
 import { STORAGE_KEYS } from '../../types';
 import type { ExtensionSettings, JP343UserState } from '../../types';
 import { withStorageLock } from '../storage-lock';
@@ -34,6 +35,8 @@ export async function queueDifficultyContrib(entry: DifficultyContribEntry): Pro
 }
 
 export async function flushDifficultyContrib(): Promise<void> {
+  const scope = trackingScope();
+  if (!scope.owner.startsWith('anonymous:')) return;
   const stored = await browser.storage.local.get([STORAGE_KEYS.SETTINGS, STORAGE_KEYS.USER]);
   const settings = stored[STORAGE_KEYS.SETTINGS] as ExtensionSettings | undefined;
   const user = stored[STORAGE_KEYS.USER] as JP343UserState | undefined;
@@ -44,6 +47,7 @@ export async function flushDifficultyContrib(): Promise<void> {
   if (queue.length === 0) return;
   const batch = queue.slice(0, FLUSH_MAX);
   const installId = await getInstallId();
+  if (scope !== trackingScope()) return;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FLUSH_TIMEOUT_MS);
@@ -68,6 +72,7 @@ export async function flushDifficultyContrib(): Promise<void> {
     const result = await response.json().catch(() => null) as { success?: boolean; throttled?: boolean } | null;
     if (!result?.success || result.throttled) return;
     await withStorageLock(async () => {
+      if (scope !== trackingScope()) return;
       const current = await loadQueue();
       const flushed = new Set(batch.map(e => e.videoId));
       const remaining = current.filter(e => !flushed.has(e.videoId));

@@ -1,3 +1,4 @@
+import { pageRevision } from '../../lib/tracking-page';
 import type { PendingEntry, Platform } from '../../types';
 import { formatDuration, formatSessionStart, earliestIsoDate, getLocalDateString, isValidImageUrl } from '../../lib/format-utils';
 import { attentionMinutes, passiveShare } from '../../lib/attention';
@@ -132,7 +133,7 @@ function attachGroupRename(titleRow: HTMLElement, titleSpan: HTMLElement, entry:
       input.disabled = true;
       try {
         const res = await browser.runtime.sendMessage({
-          type: 'RENAME_CUSTOM_SITE_SERIES',
+          type: 'RENAME_CUSTOM_SITE_SERIES', trackingRevision: pageRevision(),
           projectId: entry.project_id,
           title: newTitle,
           previousTitle

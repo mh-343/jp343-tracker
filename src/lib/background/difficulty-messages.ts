@@ -1,3 +1,4 @@
+import { trackingScope } from './tracking-store';
 import { STORAGE_KEYS } from '../../types';
 import type { JP343UserState, SensorEstimateState } from '../../types';
 import type { BackgroundMessageContext } from './message-context';
@@ -264,7 +265,9 @@ async function loadVoteStateCache(): Promise<Record<string, VoteStateEntry>> {
 }
 
 async function saveVoteState(key: string, eligible: boolean, videoId: string | null, vote: StoredVote | null): Promise<void> {
+  const scope = trackingScope();
   await withStorageLock(async () => {
+    if (scope !== trackingScope()) return;
     const cache = await loadVoteStateCache();
     const entry: VoteStateEntry = cache[key] ?? { eligible, at: 0, votes: {} };
     entry.eligible = eligible;
@@ -307,6 +310,7 @@ export async function handleGetVoteState(
   message: { channelId: string | null; channelName: string | null; channelUrl: string | null; videoId: string | null },
   context: BackgroundMessageContext
 ): Promise<VoteStateResponse> {
+  const scope = trackingScope();
   const none: VoteStateResponse = { eligible: false, vote: null };
   const settings = await context.loadSettings();
   if (settings.showDifficultyLevels === false || settings.difficultyLocalOnly) return none;
@@ -360,6 +364,7 @@ export async function handleGetVoteState(
   if (!result.success || !result.data) return stale;
   const eligible = result.data.eligible === true;
   const vote = videoId ? toVote(result.data.vote) : null;
+  if (scope !== trackingScope()) return none;
   await saveVoteState(key, eligible, videoId, vote);
   return { eligible, vote };
 }
@@ -390,9 +395,11 @@ async function loadQueuedVotes(): Promise<QueuedVote[]> {
 }
 
 async function queueVoteForRetry(vote: VotePayload): Promise<void> {
+  const scope = trackingScope();
   const channelId = vote.channelId;
   if (!channelId) return;
   await withStorageLock(async () => {
+    if (scope !== trackingScope()) return;
     const votes = await loadQueuedVotes();
     const kept = votes.filter(v => !(v.channelId === channelId && v.videoId === vote.videoId));
     kept.push({ ...vote, channelId, attempts: 0, queuedAt: new Date().toISOString() });
@@ -450,12 +457,15 @@ async function cacheOwnVote(vote: VotePayload): Promise<void> {
 }
 
 export async function handleSubmitDifficultyVote(message: VotePayload): Promise<VoteSubmitResponse> {
+  const scope = trackingScope();
   const user = await loadUserState();
   if (!user?.extApiToken) return { success: false, code: 'auth_required' };
   if (!VOTE_CHOICES.includes(message.choice)) {
     return { success: false, code: 'invalid_input' };
   }
+  if (scope !== trackingScope()) return { success: false, code: 'auth_required' };
   const result = await postVoteToServer(user, message);
+  if (scope !== trackingScope()) return { success: false, code: 'auth_required' };
   if (result.ok) {
     await cacheOwnVote(message);
     return { success: true, votesForChannel: result.votesForChannel };
@@ -469,6 +479,7 @@ export async function handleSubmitDifficultyVote(message: VotePayload): Promise<
 }
 
 export async function retryQueuedVotes(channelIds?: Array<string | null | undefined>): Promise<void> {
+  const scope = trackingScope();
   const queued = await loadQueuedVotes();
   if (queued.length === 0) return;
   const ids = channelIds ? new Set(channelIds.filter((id): id is string => !!id)) : null;
@@ -480,7 +491,9 @@ export async function retryQueuedVotes(channelIds?: Array<string | null | undefi
   const done = new Set<string>();
   const bump = new Set<string>();
   for (const vote of targets) {
+    if (scope !== trackingScope()) return;
     const result = await postVoteToServer(user, vote);
+    if (scope !== trackingScope()) return;
     if (result.ok) {
       await cacheOwnVote(vote);
       done.add(keyOf(vote));
@@ -491,6 +504,7 @@ export async function retryQueuedVotes(channelIds?: Array<string | null | undefi
     }
   }
   await withStorageLock(async () => {
+    if (scope !== trackingScope()) return;
     const current = await loadQueuedVotes();
     const updated = current
       .filter(v => !done.has(keyOf(v)))

@@ -68,7 +68,7 @@ export async function handleSettingsMessage(
 
     case 'COMMIT_EXTENSION_AUTH_STATE': {
       const commit = await commitAuthState(message.userState, message.transition, {
-        displayName: message.displayName
+        displayName: message.displayName, expected: message.expected
       });
       if (commit.rejected) return { success: false, error: 'Rejected auth state' };
       await applyAuthCommit(commit, context);

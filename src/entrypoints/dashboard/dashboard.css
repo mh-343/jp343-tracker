@@ -1,3 +1,15 @@
+@import '../../styles/sync-issues.css';
+
+#localHistory {
+  --bg-tertiary: var(--bg-input);
+  --text-primary: var(--text);
+  --warning: var(--text-muted);
+  margin: 8px 0;
+  font-size: 14px;
+}
+
+#localHistory:not([hidden]) + .session-list > .empty-state { display: none; }
+
     :root {
       --bg-body: #0a0a14;
       --bg-card: #14141f;

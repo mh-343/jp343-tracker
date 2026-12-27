@@ -1,3 +1,4 @@
+import { trackingReady, trackingScope } from './tracking-store';
 import type { PendingEntry, SavePendingResult } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import type { MpchcState } from '../mpchc';
@@ -26,12 +27,18 @@ function exclusive<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 export async function getMpchcState(): Promise<MpchcState> {
-  const stored = (await browser.storage.local.get(STORAGE_KEYS.MPCHC))[STORAGE_KEYS.MPCHC] as Partial<MpchcState> | undefined;
-  return { ...emptyMpchcState(), ...stored };
+  await trackingReady();
+  return withStorageLock(async () => {
+    const stored = (await browser.storage.local.get(STORAGE_KEYS.MPCHC))[STORAGE_KEYS.MPCHC] as Partial<MpchcState> | undefined;
+    return { ...emptyMpchcState(), ...stored, revision: trackingScope().revision };
+  });
 }
 
 async function persist(state: MpchcState): Promise<void> {
-  await withStorageLock(() => browser.storage.local.set({ [STORAGE_KEYS.MPCHC]: state }));
+  await withStorageLock(async () => {
+    if (state.revision !== trackingScope().revision) throw new Error('Player context changed');
+    await browser.storage.local.set({ [STORAGE_KEYS.MPCHC]: state });
+  });
 }
 
 async function gate(state: MpchcState): Promise<boolean> {
@@ -73,6 +80,8 @@ async function drain(state: MpchcState): Promise<void> {
 async function finalize(state: MpchcState): Promise<void> {
   if (!state.session) return;
   state.outbox = await mpchcEntry(state.session);
+  if (state.revision !== trackingScope().revision) return;
+  if (state.outbox) state.outbox.trackingOwner = trackingScope().owner;
   state.session = null;
   await persist(state);
   await drain(state);

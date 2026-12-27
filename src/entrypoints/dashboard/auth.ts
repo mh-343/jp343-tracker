@@ -1,19 +1,21 @@
-import type { AuthTransition, JP343UserState, PendingEntry } from '../../types';
+import { captureAuthSnapshot } from '../../lib/server-cache';
+import type { AuthSnapshot, AuthTransition, JP343UserState, PendingEntry } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import { isValidImageUrl } from '../../lib/format-utils';
-import { DEFAULT_AJAX_URL, resolveAjaxUrl } from '../../lib/auth-helpers';
+import { stableUserId, DEFAULT_AJAX_URL, resolveAjaxUrl } from '../../lib/auth-helpers';
 import { ajaxPost } from './api';
 import { invalidateSessionCache } from './sessions';
 
 async function commitAuthToBackground(
   transition: AuthTransition,
   userState: JP343UserState | null,
-  displayName?: string
+  displayName?: string,
+  expected?: AuthSnapshot
 ): Promise<JP343UserState | null> {
   try {
     const response = await browser.runtime.sendMessage({
       type: 'COMMIT_EXTENSION_AUTH_STATE',
-      transition,
+      transition, expected,
       userState,
       displayName
     }) as { success?: boolean; data?: { userState?: JP343UserState } } | undefined;
@@ -35,21 +37,24 @@ interface AuthResponseData {
 }
 
 function buildUserState(data: AuthResponseData, fallback?: Partial<JP343UserState>): JP343UserState {
+  if (!data.userId || data.userId !== fallback?.userId) fallback = undefined;
   return {
     isLoggedIn: true,
     userId: data.userId,
     nonce: data.nonce,
     ajaxUrl: resolveAjaxUrl(data),
-    extApiToken: data.extApiToken || fallback?.extApiToken || null,
+    extApiToken: data.extApiToken || null,
     avatarUrlSmall: data.avatarUrlSmall !== undefined ? (data.avatarUrlSmall || null) : (fallback?.avatarUrlSmall ?? null),
   };
 }
 
 export async function tryRefreshNonce(userState: JP343UserState): Promise<JP343UserState | null> {
   try {
+    const expected = await captureAuthSnapshot();
+    if (expected.ownerUserId !== stableUserId(userState)) return null;
     const result = await ajaxPost('jp343_extension_nonce_refresh') as { success: boolean; data?: AuthResponseData };
     if (result.success && result.data?.nonce) {
-      return await commitAuthToBackground('authoritative', buildUserState(result.data, userState));
+      return await commitAuthToBackground('authoritative', buildUserState(result.data, userState), undefined, expected);
     }
   } catch {}
   return null;
@@ -160,9 +165,6 @@ export async function doLogout(): Promise<void> {
     button.textContent = 'Logging out…';
   }
   try {
-    try {
-      await browser.runtime.sendMessage({ type: 'ANKI_FLUSH_AND_RESET' });   // flush while token valid
-    } catch { /* ignore */ }
     try {
       await ajaxPost('jp343_extension_logout', {}, 'include', LOGOUT_TIMEOUT_MS);
     } catch { /* server unreachable is fine, clear local state anyway */ }

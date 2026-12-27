@@ -1,6 +1,14 @@
-import type { PendingEntry } from '../../types';
+import { DEFAULT_STATS, type ExtensionStats, type PendingEntry } from '../../types';
 import type { SyncStatus } from '../../lib/background/sync-messages';
 import { formatDuration, formatSessionDate } from '../../lib/format-utils';
+
+interface ReviewReply {
+  success: boolean;
+  account: string;
+  preferences: boolean;
+  entries: { id: string; date: string; duration: number; title: string; available: boolean }[];
+  backup?: { entries: PendingEntry[]; stats?: ExtensionStats | null; [extra: string]: unknown };
+}
 
 interface SyncReply { success?: boolean; data?: SyncStatus; error?: string }
 
@@ -26,8 +34,10 @@ function minutesUntil(time: number): number {
   return Math.max(1, Math.ceil((time - Date.now()) / 60_000));
 }
 
-export function createSyncIssues(root: HTMLElement, dayStartHour: () => number): { refresh: () => Promise<void> } {
+export function createSyncIssues(root: HTMLElement, dayStartHour: () => number, historyOnly = false): { refresh: () => Promise<void> } {
   let status: SyncStatus | null = null;
+  let review: ReviewReply | null = null;
+  let later = false;
   let expanded = false;
   let busy = false;
   let message = '';
@@ -50,7 +60,7 @@ export function createSyncIssues(root: HTMLElement, dayStartHour: () => number):
     render();
     let retried = false;
     try {
-      const response = await browser.runtime.sendMessage(request) as SyncReply;
+      const response = await browser.runtime.sendMessage({ ...request, trackingRevision: status?.revision }) as SyncReply;
       if (!response?.success) throw new Error(response?.error || 'Please try again.');
       retried = request.type === 'RETRY_PENDING_SYNC';
       message = retried ? 'Retry requested.' : 'Moved to Recently deleted in the dashboard.';
@@ -67,16 +77,137 @@ export function createSyncIssues(root: HTMLElement, dayStartHour: () => number):
     }
   }
 
+  async function reviewSessions(ids?: string[], backup = false, action?: 'keep' | 'preferences'): Promise<void> {
+    if (!status || busy) return;
+    busy = true;
+    message = 'Working...';
+    render();
+    try {
+      const result = await browser.runtime.sendMessage({
+        type: 'REVIEW_TRACKING', revision: status.revision, ids, backup, action
+      }) as ReviewReply;
+      if (!result.success) throw new Error();
+      const current = await browser.runtime.sendMessage({ type: 'GET_TRACKING_SCOPE' });
+      if (current?.revision !== status.revision) throw new Error();
+      message = '';
+      if (result.backup) {
+        const { entries, stats, ...rest } = result.backup;
+        const file = {
+          exportVersion: 1, exportedAt: new Date().toISOString(),
+          extensionVersion: browser.runtime.getManifest().version,
+          data: { entries, stats: stats ?? DEFAULT_STATS }, ...rest
+        };
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: 'application/json' }));
+        link.download = 'jp343-unassigned.json';
+        link.click();
+        URL.revokeObjectURL(link.href);
+      } else if (action) {
+        review = null;
+        message = action === 'keep' ? 'Saved locally. No upload requested.' : 'Local preferences restored.';
+      } else {
+        review = ids ? null : result;
+        if (ids) message = 'Sessions assigned.';
+      }
+    } catch {
+      message = 'Review failed. Reopen the popup and try again.';
+    } finally {
+      busy = false;
+      if (ids || action) await refresh();
+      render();
+    }
+  }
+
+  function renderReview(): void {
+    if (!status || (!(historyOnly ? status.localCount : status.reviewCount) && !status.preferences) || later) return;
+    const heading = document.createElement('strong');
+    heading.textContent = status.reviewCount === 1 ? '1 session needs your review' : status.reviewCount + ' sessions need your review';
+    if (!status.reviewCount || !status.signedIn) heading.textContent = status.localCount
+      ? status.localCount + (status.localCount === 1 ? ' session saved locally' : ' sessions saved locally') : 'Previous local settings available';
+    root.append(heading);
+    const actions = document.createElement('div');
+    actions.className = 'sync-issue-actions';
+    if (!review) actions.append(button(status.localCount ? 'Review sessions' : 'Review settings', () => { void reviewSessions(); }));
+    if (!historyOnly || review) actions.append(button(historyOnly ? 'Close' : 'Later', () => {
+      later = !historyOnly;
+      review = null;
+      render();
+    }));
+    root.append(actions);
+    if (!review) return;
+    const account = review.account;
+    const info = document.createElement('p');
+    info.textContent = status.signedIn ? 'Only select your own sessions. They will sync to ' + account + '.'
+      : 'These sessions stay on this device. You can review them here without signing in.';
+    root.append(info);
+    const selected = new Set<string>();
+    const assign = button('Assign selected', () => {
+      if (confirm('Sync ' + selected.size + ' selected session(s) to ' + account + '?')) void reviewSessions([...selected]);
+    }, true);
+    const list = document.createElement('div');
+    list.className = 'sync-issue-list';
+    const boxes: HTMLInputElement[] = [];
+    const update = (): void => {
+      assign.disabled = !selected.size;
+      all.textContent = selected.size === boxes.length ? 'Clear selection' : 'Select all';
+    };
+    const all = button('Select all', () => {
+      const checked = selected.size !== boxes.length;
+      for (const box of boxes) {
+        box.checked = checked;
+        if (checked) selected.add(box.value);
+        else selected.delete(box.value);
+      }
+      update();
+    });
+    for (const item of review.entries) {
+      const row = document.createElement('div');
+      row.className = 'sync-issue-row';
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = item.id;
+      box.disabled = busy || !item.available;
+      if (item.available) boxes.push(box);
+      box.addEventListener('change', () => {
+        if (box.checked) selected.add(item.id);
+        else selected.delete(item.id);
+        update();
+      });
+      label.append(box, formatSessionDate(item.date, dayStartHour()) + ' / ' + formatDuration(item.duration));
+      const title = document.createElement('p');
+      row.append(label, button('Show title', () => { title.textContent = item.title; }), title);
+      if (status.signedIn && !item.available) row.append('Kept locally. This session may already have synced or needs separate review.');
+      list.append(row);
+    }
+    if (status.signedIn && boxes.length) {
+      const choose = document.createElement('div');
+      choose.className = 'sync-issue-actions';
+      if (boxes.length > 1) choose.append(all);
+      choose.append(assign);
+      root.append(choose);
+    }
+    root.append(list);
+    if (review.preferences) root.append(button('Restore local settings', () => {
+      if (confirm('Restore your previous series names, site activities and available GSM connection settings for this profile? GSM may resume syncing when signed in.')) void reviewSessions(undefined, false, 'preferences');
+    }));
+    if (status.reviewCount) root.append(button('Keep local', () => { void reviewSessions(undefined, false, 'keep'); }));
+    root.append(button('Save local copy', () => {
+      if (confirm('Download all unassigned sessions, including titles and URLs, and unassigned statistics?')) void reviewSessions(undefined, true);
+    }));
+  }
+
   function render(): void {
     if (!status) return;
-    root.hidden = status.entries.length === 0 && !message;
+    root.hidden = status.entries.length === 0 && !message && (later || (!(historyOnly ? status.localCount : status.reviewCount) && !status.preferences));
     root.replaceChildren();
     if (root.hidden) return;
     const title = document.createElement('strong');
     title.textContent = status.entries.length ? `${status.entries.length} session${status.entries.length === 1 ? ' needs' : 's need'} sync attention` : 'Sync issues cleared';
     const note = document.createElement('p');
     note.textContent = status.entries.length ? 'Your time is saved on this device.' : 'No sessions need attention.';
-    root.append(title, note);
+    renderReview();
+    if (status.entries.length) root.append(title, note);
     const actions = document.createElement('div');
     actions.className = 'sync-issue-actions';
     if (status.entries.length) {
@@ -134,8 +265,15 @@ export function createSyncIssues(root: HTMLElement, dayStartHour: () => number):
     try {
       const reply = await browser.runtime.sendMessage({ type: 'GET_SYNC_STATUS' }) as SyncReply;
       if (!reply?.success || !reply.data) throw new Error(reply?.error || 'Could not load sync status.');
+      if (historyOnly) reply.data.entries = [];
       const next = JSON.stringify(reply.data);
       if (next !== signature) {
+        if (status?.localCount !== reply.data.localCount) review = null;
+        if (status?.revision !== reply.data.revision) {
+          review = null;
+          later = false;
+          message = '';
+        }
         signature = next;
         status = reply.data;
         render();

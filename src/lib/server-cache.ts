@@ -1,4 +1,4 @@
-import { STORAGE_KEYS, type CachedServerSession, type JP343UserState, type OwnedServerCache } from '../types';
+import { STORAGE_KEYS, type AuthSnapshot, type CachedServerSession, type JP343UserState, type OwnedServerCache } from '../types';
 import { isStableUserId, normalizeAjaxUrl, normalizeStoredUserState, resolveAjaxUrl, stableUserId } from './auth-helpers';
 
 export const SERVER_CACHE_SCHEMA_VERSION = 1;
@@ -93,11 +93,29 @@ export interface ServerRequestContext {
   ajaxUrl: string;
 }
 
+export async function captureAuthSnapshot(): Promise<AuthSnapshot> {
+  const values = await browser.storage.local.get([STORAGE_KEYS.USER, STORAGE_KEYS.SERVER_CACHE_EPOCH]);
+  const user = normalizeStoredUserState(values[STORAGE_KEYS.USER]);
+  const epoch = values[STORAGE_KEYS.SERVER_CACHE_EPOCH];
+  return {
+    ownerUserId: user?.isLoggedIn ? stableUserId(user) : null,
+    token: user?.extApiToken ?? null,
+    epoch: typeof epoch === 'number' && Number.isFinite(epoch) ? epoch : 0
+  };
+}
+
+export async function matchesAuthSnapshot(expected: AuthSnapshot): Promise<boolean> {
+  const current = await captureAuthSnapshot();
+  return current.ownerUserId === expected.ownerUserId && current.epoch === expected.epoch && current.token === expected.token;
+}
+
 export async function captureServerRequestContext(): Promise<ServerRequestContext | null> {
-  const userState = await loadUserState();
+  const stored = await browser.storage.local.get([STORAGE_KEYS.USER, STORAGE_KEYS.SERVER_CACHE_EPOCH]);
+  const userState = normalizeStoredUserState(stored[STORAGE_KEYS.USER]);
   const ownerUserId = stableUserId(userState);
   if (ownerUserId === null || !userState?.isLoggedIn) return null;
-  const epoch = await readServerCacheEpoch();
+  const rawEpoch = stored[STORAGE_KEYS.SERVER_CACHE_EPOCH];
+  const epoch = typeof rawEpoch === 'number' && Number.isFinite(rawEpoch) ? rawEpoch : 0;
   if (userState.extApiToken) {
     return {
       ownerUserId,
@@ -130,9 +148,8 @@ export function applyAuthParams(params: URLSearchParams, context: ServerRequestC
 }
 
 export async function isContextStillCurrent(context: ServerRequestContext): Promise<boolean> {
-  const userState = await loadUserState();
-  if (stableUserId(userState) !== context.ownerUserId) return false;
-  return await readServerCacheEpoch() === context.epoch;
+  const current = await captureAuthSnapshot();
+  return current.ownerUserId === context.ownerUserId && current.epoch === context.epoch;
 }
 
 export async function isCredentialStillCurrent(context: ServerRequestContext): Promise<boolean> {

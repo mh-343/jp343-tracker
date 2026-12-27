@@ -1,3 +1,4 @@
+import { trackingScope } from './tracking-store';
 import {
   STORAGE_KEYS,
   type CachedServerSession,
@@ -17,6 +18,7 @@ import {
   applyAuthParams,
   buildOwnedCache,
   captureServerRequestContext,
+  isContextStillCurrent,
   loadUserState,
   readOwnedServerSessions,
   readOwnedServerStats,
@@ -162,7 +164,9 @@ async function prepareDelete(
   serverEntryId: string,
   snapshot: PendingEntry
 ): Promise<PreparedDelete | null> {
+  const scope = trackingScope();
   return await withStorageLock(async () => {
+    if (scope !== trackingScope() || (snapshot.trackingOwner && snapshot.trackingOwner !== scope.owner)) return null;
     const context = await captureServerRequestContext();
     if (!context) return null;
     const key = deleteRecordKey(context.ownerUserId, serverEntryId);
@@ -239,7 +243,7 @@ export async function applyConfirmedDelete(key: string): Promise<boolean> {
     if (owner !== record.ownerUserId) return false;
 
     const pending = await loadPendingEntries();
-    const localMatch = pending.find(e => canonicalServerEntryId(e.serverEntryId) === record.serverEntryId);
+    const localMatch = pending.find(e => e.trackingOwner === `account:${owner}` && canonicalServerEntryId(e.serverEntryId) === record.serverEntryId);
     const patch: Record<string, unknown> = {};
 
     if (record.appliedAt === null) {
@@ -264,7 +268,7 @@ export async function applyConfirmedDelete(key: string): Promise<boolean> {
 
     if (localMatch) {
       patch[STORAGE_KEYS.PENDING] = pending.filter(
-        e => canonicalServerEntryId(e.serverEntryId) !== record.serverEntryId
+        e => e !== localMatch
       );
     }
 
@@ -306,13 +310,14 @@ export async function deleteServerEntry(
   }
 
   if (!prepared.alreadyConfirmed) {
-    if (!await credentialsStillBound(prepared.context)) {
+    if (!await isContextStillCurrent(prepared.context) || !await credentialsStillBound(prepared.context)) {
       return { success: false, applied: false, error: 'Owner changed before request' };
     }
     if (!await requestServerDelete(prepared.context, canonical)) {
       return { success: false, applied: false, error: 'Server delete not confirmed' };
     }
     await markConfirmed(prepared.key);
+    if (!await isContextStillCurrent(prepared.context)) return { success: true, applied: false };
   }
 
   const applied = await applyConfirmedDelete(prepared.key);

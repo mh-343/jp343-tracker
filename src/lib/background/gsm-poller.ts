@@ -1,3 +1,4 @@
+import { trackingReady, trackingScope } from './tracking-store';
 import type { ExtensionSettings, JP343UserState } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import { stableUserId } from '../auth-helpers';
@@ -36,6 +37,7 @@ interface GsmDeps {
 }
 
 interface GsmRun {
+  revision: string;
   enabledAt: number;
   dbId: string;
   games: GsmGame[];
@@ -90,7 +92,7 @@ function signedInContext(): Promise<ServerRequestContext | null> {
 
 async function stillEnabled(run: GsmRun): Promise<boolean> {
   const state = await getGsmState();
-  return state.enabled && state.enabledAt === run.enabledAt;
+  return trackingScope().revision === run.revision && state.enabled && state.enabledAt === run.enabledAt;
 }
 
 async function loadOutbox(): Promise<GsmOutbox | null> {
@@ -98,10 +100,12 @@ async function loadOutbox(): Promise<GsmOutbox | null> {
   return stored ?? null;
 }
 
-async function writeOutbox(outbox: GsmOutbox | null): Promise<void> {
-  await withStorageLock(() => outbox
-    ? browser.storage.local.set({ [STORAGE_KEYS.GSM_OUTBOX]: outbox })
-    : browser.storage.local.remove(STORAGE_KEYS.GSM_OUTBOX));
+async function writeOutbox(revision: string, outbox: GsmOutbox | null): Promise<void> {
+  await withStorageLock(async () => {
+    if (trackingScope().revision !== revision) return;
+    if (outbox) await browser.storage.local.set({ [STORAGE_KEYS.GSM_OUTBOX]: outbox });
+    else await browser.storage.local.remove(STORAGE_KEYS.GSM_OUTBOX);
+  });
 }
 
 // false: stop this run
@@ -112,6 +116,7 @@ async function send(run: GsmRun, games: WireGame[], days: PlannedDay[]): Promise
   run.calls++;
   run.sent = true;
   const outcome = await postGsmSync(server, { dbId: run.dbId, enabledAt: utcString(run.enabledAt), games, days: days.map(d => d.wire) });
+  if (!await stillEnabled(run) || !await isContextStillCurrent(server)) return false;
   if (outcome.kind === 'ok') {
     run.changed ||= outcome.changed;
     run.skipped += outcome.skipped;
@@ -135,7 +140,8 @@ async function send(run: GsmRun, games: WireGame[], days: PlannedDay[]): Promise
       const token = server.credential;
       const recovery = await deps.recover(await loadUserState());
       const refreshed = recovery.status === 'healed' ? await captureServerRequestContext() : null;
-      if (refreshed?.credentialKind === 'token' && refreshed.credential !== token) {
+      if (refreshed?.credentialKind === 'token' && refreshed.credential !== token
+          && refreshed.ownerUserId === server.ownerUserId && refreshed.epoch === server.epoch) {
         run.server = refreshed;
         return send(run, games, days);
       }
@@ -168,6 +174,7 @@ async function readRange(run: GsmRun, origin: string, first: string, last: strin
   run.oversized += plan.oversized;
   if (!await stillEnabled(run)) return null;
   const days = withoutImportOverlaps(plan.days, await loadGsmImportStore(), run.enabledAt);
+  if (trackingScope().revision !== run.revision) return null;
   await applyLocalDays(days, {
     enabledAt: run.enabledAt,
     dbId: run.dbId,
@@ -215,43 +222,46 @@ async function sendHot(run: GsmRun, read: GsmRead, state: GsmState, force: boole
   };
   if (!due) {
     const stored = await loadOutbox();
-    if (!changed && stored) await writeOutbox(null);
-    else if (changed && stored?.fingerprint !== fingerprint) await writeOutbox(outbox);
+    if (!changed && stored) await writeOutbox(run.revision, null);
+    else if (changed && stored?.fingerprint !== fingerprint) await writeOutbox(run.revision, outbox);
     return true;
   }
   patch.serverTriedAt = now;
   const result = await sendDays(run, read, Infinity);
   if (result.stop) {
-    await writeOutbox(outbox);
+    await writeOutbox(run.revision, outbox);
     return false;
   }
   patch.serverFingerprint = fingerprint;
   patch.serverSentAt = Date.now();
-  await writeOutbox(null);
+  await writeOutbox(run.revision, null);
   return true;
 }
 
 // GSM went away: the last unsent read goes out right away
-async function flushOutbox(state: GsmState): Promise<void> {
+async function flushOutbox(state: GsmState, revision: string): Promise<void> {
+  if (trackingScope().revision !== revision) return;
   const outbox = await loadOutbox();
   if (!outbox || outbox.enabledAt !== state.enabledAt || outbox.dbId !== state.dbId) return;
-  if (outbox.fingerprint === state.serverFingerprint) { await writeOutbox(null); return; }
+  if (outbox.fingerprint === state.serverFingerprint) { await writeOutbox(revision, null); return; }
   const triedAt = Date.now();
   if (outbox.flushTried && triedAt - (state.serverTriedAt ?? 0) < SEND_INTERVAL_MS) return;
   const server = await signedInContext();
   if (!server || server.ownerUserId !== outbox.owner) return;
   const settings = await deps.loadSettings();
+  if (trackingScope().revision !== revision) return;
   const run: GsmRun = {
+    revision,
     enabledAt: outbox.enabledAt, dbId: outbox.dbId, games: [], server, dayStartHour: settings.dayStartHour || 0, status: state.status,
     skipped: 0, oversized: 0, calls: 0, sent: false, changed: false, recovered: false, lbExcluded: { ...state.lbExcluded },
   };
-  await writeOutbox({ ...outbox, flushTried: true });
+  await writeOutbox(run.revision, { ...outbox, flushTried: true });
   const result = await sendDays(run, { games: outbox.games, days: withoutDeleted(outbox.days, await locallyDeletedIds()) }, Infinity);
   const patch: Partial<GsmState> = { serverTriedAt: triedAt, lbExcluded: run.lbExcluded };
   if (!result.stop) {
     patch.serverFingerprint = outbox.fingerprint;
     patch.serverSentAt = Date.now();
-    await writeOutbox(null);
+    await writeOutbox(run.revision, null);
   }
   await patchGsmState(patch, outbox.enabledAt);
   if (run.changed) deps.onServerChanged?.();
@@ -278,6 +288,8 @@ async function fullPass(run: GsmRun, origin: string, cursorAtStart: string | nul
 }
 
 async function tick(full: boolean, force: boolean): Promise<void> {
+  await trackingReady();
+  const revision = trackingScope().revision;
   const state = await getGsmState();
   if (!state.enabled || state.enabledAt === null) { await arm(false, 0); return; }
   const access = await gsmAccess();
@@ -292,12 +304,14 @@ async function tick(full: boolean, force: boolean): Promise<void> {
     const opened = await openGsm(gsmCandidatePorts(state.port, access.ports));
     games = opened.games;
     origin = gsmOrigin(opened.port);
+    if (trackingScope().revision !== revision) return;
     if (opened.port !== state.port) await patchGsmState({ port: opened.port }, state.enabledAt);
   } catch (error) {
+    if (trackingScope().revision !== revision) return;
     const failures = Math.min(BACKOFF_FAILURES, state.failures + 1);
     await patchGsmState({ status: error instanceof GsmReadError ? error.kind : 'unreachable', failures });
     await arm(true, failures);
-    await flushOutbox(state);
+    await flushOutbox(state, revision);
     return;
   }
   await arm(true, 0);
@@ -312,7 +326,9 @@ async function tick(full: boolean, force: boolean): Promise<void> {
   const server = await signedInContext();
   const settings = await deps.loadSettings();
   const tokenLost = !server && !!(await loadUserState())?.isLoggedIn;
+  if (trackingScope().revision !== revision) return;
   const run: GsmRun = {
+    revision,
     enabledAt: state.enabledAt, dbId: identity.dbId, games, server, dayStartHour: settings.dayStartHour || 0,
     status: server ? 'ok' : tokenLost ? 'signed_out' : 'local', skipped: 0, oversized: 0, calls: 0, sent: false, changed: false,
     recovered: false, lbExcluded: server ? { ...state.lbExcluded } : {},
@@ -335,7 +351,7 @@ async function tick(full: boolean, force: boolean): Promise<void> {
   const catchUp = owner !== null && state.serverOwner !== owner;
   try {
     const read = await readRange(run, origin, yesterday > enabledDay ? yesterday : enabledDay, today);
-    if (read) {
+    if (read && trackingScope().revision === revision) {
       patch.lastHot = Date.now();
       await settleGsmImportDeferred({ enabledAt: run.enabledAt, dbId: run.dbId, games, origin }).catch(() => {});
       if (await sendHot(run, read, state, force, patch)) {
@@ -354,7 +370,7 @@ async function tick(full: boolean, force: boolean): Promise<void> {
   } finally {
     // without a send the server part of the counts is unknown
     const counts = !run.server || run.sent ? { rejectedCount: run.skipped, oversizedDays: run.oversized } : {};
-    await patchGsmState({ ...patch, ...counts, status: run.status, lbExcluded: run.lbExcluded }, run.enabledAt);
+    if (trackingScope().revision === revision) await patchGsmState({ ...patch, ...counts, status: run.status, lbExcluded: run.lbExcluded }, run.enabledAt);
     if (run.changed) deps.onServerChanged?.();
   }
 }
@@ -395,6 +411,7 @@ export async function setGsmEnabled(enabled: boolean): Promise<GsmState> {
 }
 
 async function refreshAccess(): Promise<void> {
+  await trackingReady();
   const state = await getGsmState();
   if (!state.enabled) { await arm(false, 0); return; }
   const access = await gsmAccess();

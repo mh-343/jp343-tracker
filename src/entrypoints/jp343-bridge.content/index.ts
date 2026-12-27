@@ -355,7 +355,8 @@ export default defineContentScript({
 
     async function syncPlayback(): Promise<void> {
       try {
-        const res = await browser.storage.local.get([STORAGE_KEYS.SESSION, STORAGE_KEYS.MPCHC]);
+        const res = await browser.storage.local.get([STORAGE_KEYS.SESSION, STORAGE_KEYS.MPCHC, STORAGE_KEYS.TRACKING_SCOPE]);
+        if (!res[STORAGE_KEYS.TRACKING_SCOPE]) return;
         storedSession = res[STORAGE_KEYS.SESSION];
         storedPlayer = res[STORAGE_KEYS.MPCHC];
         publishPlayback();

@@ -88,7 +88,7 @@ export async function reconcileDeletedServerEntries(
 
       const pending = await readSyncPending();
       const deleted = selectServerDeletedEntries(
-        pending,
+        pending.filter(e => e.trackingOwner === `account:${owner}`),
         envelope.value,
         requestedAt,
         requestLimit
@@ -97,21 +97,14 @@ export async function reconcileDeletedServerEntries(
 
       const settings = await deps.loadSettings();
       const dayStartHour = settings.dayStartHour || 0;
-      const deletedIds = new Set(
-        deleted
-          .map(entry => canonicalServerEntryId(entry.serverEntryId))
-          .filter((id): id is string => id !== null)
-      );
+      const removed = new Set(deleted);
 
       await withStatsUpdate(async () => {
         let stats: ExtensionStats = await loadStats();
         for (const entry of deleted) {
           stats = applyStatsSubtraction(stats, entry, dayStartHour, settings.attentionVisibleActive === true);
         }
-        const remaining = pending.filter(entry => {
-          const id = canonicalServerEntryId(entry.serverEntryId);
-          return id === null || !deletedIds.has(id);
-        });
+        const remaining = pending.filter(entry => !removed.has(entry));
         await browser.storage.local.set({
           [STORAGE_KEYS.STATS]: stats,
           [STORAGE_KEYS.PENDING]: remaining,

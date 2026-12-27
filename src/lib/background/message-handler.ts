@@ -1,3 +1,5 @@
+import { reviewTracking } from './tracking-review';
+import { trackingScope, withTrackingOperation } from './tracking-store';
 import type { ExtensionMessage, Platform } from '../../types';
 import type { BackgroundMessageContext } from './message-context';
 import type { DiagnosticsContext } from './diagnostics-context';
@@ -21,7 +23,14 @@ function getMessageType(message: unknown): string {
   return typeof candidate.type === 'string' ? candidate.type : 'unknown';
 }
 
-const DASHBOARD_ONLY_MESSAGES = new Set(['COMMIT_EXTENSION_AUTH_STATE', 'DELETE_SERVER_ENTRY', 'RETAG_ENTRY', 'BULK_RETAG_UNTAGGED', 'SET_MPCHC_ENABLED', 'GET_MPCHC_STATUS', 'MPCHC_PROBE', 'SET_GSM_ENABLED', 'GET_GSM_STATUS', 'GSM_SYNC_NOW', 'GSM_IMPORT_PREVIEW', 'GSM_IMPORT_START', 'GET_GSM_IMPORT_STATUS', 'IMPORT_PENDING_BACKUP']);
+const DASHBOARD_ONLY_MESSAGES = new Set(['GET_ANKI_STATE', 'GET_ANKI_DECKS', 'ANKI_SYNC_NOW', 'ANKI_LINK', 'ANKI_IMPORT', 'SET_ANKI_ENABLED', 'SET_ANKI_DECKS', 'ANKI_RESET', 'COMMIT_EXTENSION_AUTH_STATE', 'DELETE_SERVER_ENTRY', 'RETAG_ENTRY', 'BULK_RETAG_UNTAGGED', 'SET_MPCHC_ENABLED', 'GET_MPCHC_STATUS', 'MPCHC_PROBE', 'SET_GSM_ENABLED', 'GET_GSM_STATUS', 'GSM_SYNC_NOW', 'GSM_IMPORT_PREVIEW', 'GSM_IMPORT_START', 'GET_GSM_IMPORT_STATUS', 'IMPORT_PENDING_BACKUP']);
+
+const SCOPED_ACTIONS = new Set([
+  'RENAME_CUSTOM_SITE_SERIES', 'CUSTOM_SITE_NAME_RESET', 'UPDATE_SESSION_TITLE', 'SET_SESSION_ATTENTION',
+  'DELETE_SERVER_ENTRY', 'RETAG_ENTRY', 'BULK_RETAG_UNTAGGED', 'DELETE_PENDING_ENTRY',
+  'RESTORE_DELETED_ENTRY', 'PURGE_DELETED_ENTRY', 'IMPORT_PENDING_BACKUP', 'RETRY_PENDING_SYNC',
+  'REMOVE_BLOCKED_SYNC_ENTRY', 'CLEAR_SYNCED_ENTRIES', 'UPDATE_PENDING_ENTRY_TITLE', 'RESET_STATS'
+]);
 
 function isDashboardSender(messageSender: Browser.runtime.MessageSender): boolean {
   if (messageSender?.id !== browser.runtime.id) return false;
@@ -53,12 +62,27 @@ export function createBackgroundMessageHandler(
     if (DASHBOARD_ONLY_MESSAGES.has(message.type) && !isDashboardSender(messageSender)) {
       return { success: false, error: 'Unauthorized sender' };
     }
-    if (['GET_SYNC_STATUS', 'RETRY_PENDING_SYNC', 'REMOVE_BLOCKED_SYNC_ENTRY'].includes(message.type) && !isSyncPageSender(messageSender)) {
+    if (['GET_TRACKING_SCOPE', 'REVIEW_TRACKING', 'GET_SYNC_STATUS', 'RETRY_PENDING_SYNC', 'REMOVE_BLOCKED_SYNC_ENTRY'].includes(message.type) && !isSyncPageSender(messageSender)) {
       return { success: false, error: 'Unauthorized sender' };
     }
 
     try {
+      await context.recoveryReady;
+      const checkScope = () => {
+        if (SCOPED_ACTIONS.has(message.type) && (!isSyncPageSender(messageSender)
+          || !('trackingRevision' in message) || message.trackingRevision !== trackingScope().revision)) {
+          throw new Error('Reopen this page to review your sessions.');
+        }
+      };
+      checkScope();
       switch (message.type) {
+        case 'GET_TRACKING_SCOPE':
+          return { success: true, revision: trackingScope().revision };
+        case 'REVIEW_TRACKING': {
+          const result = await reviewTracking(message.revision, message.ids, message.backup, message.action);
+          if (result.success && message.ids && !message.action) void context.syncEntriesDirect();
+          return result;
+        }
         case 'USER_INPUT':
           await recordUserInput(Date.now());
           return { success: true };
@@ -75,12 +99,17 @@ export function createBackgroundMessageHandler(
         case 'PAUSE_SESSION':
         case 'RESUME_SESSION':
         case 'GET_CURRENT_CHANNEL':
-        case 'UPDATE_SESSION_TITLE':
         case 'SET_SESSION_ATTENTION':
         case 'GET_ACTIVE_TAB_INFO':
         case 'MANUAL_TRACK_START':
-          return handleTrackingMessage(message, messageSender, context,
-            (code: string, platform?: string) => diagnosticsContext.recordDiagnosticEvent(code, platform as Platform));
+          return withTrackingOperation(() => {
+            checkScope();
+            return handleTrackingMessage(message, messageSender, context,
+              (code: string, platform?: string) => diagnosticsContext.recordDiagnosticEvent(code, platform as Platform));
+          });
+
+        case 'UPDATE_SESSION_TITLE':
+          return handleTrackingMessage(message, messageSender, context);
 
         case 'GET_PENDING_ENTRIES':
         case 'DELETE_PENDING_ENTRY':
@@ -93,7 +122,11 @@ export function createBackgroundMessageHandler(
         case 'UPDATE_PENDING_ENTRY_TITLE':
         case 'RETAG_ENTRY':
         case 'BULK_RETAG_UNTAGGED':
-          return handlePendingMessage(message, context);
+          if (message.type === 'DELETE_SERVER_ENTRY') return handlePendingMessage(message, context);
+          return withTrackingOperation(() => {
+            checkScope();
+            return handlePendingMessage(message, context);
+          });
 
         case 'JP343_SITE_LOADED':
         case 'COMMIT_EXTENSION_AUTH_STATE':
@@ -117,7 +150,10 @@ export function createBackgroundMessageHandler(
         case 'GET_SYNC_STATUS':
         case 'RETRY_PENDING_SYNC':
         case 'IMPORT_PENDING_BACKUP':
-          return handleSyncMessage(message, context);
+          return withTrackingOperation(() => {
+            checkScope();
+            return handleSyncMessage(message, context);
+          });
 
         case 'DIAGNOSTIC_EVENT':
         case 'GET_DIAGNOSTICS':
@@ -142,14 +178,15 @@ export function createBackgroundMessageHandler(
         case 'ANKI_SYNC_NOW':
         case 'GET_ANKI_DECKS':
         case 'SET_ANKI_DECKS':
-        case 'ANKI_FLUSH_AND_RESET':
+        case 'ANKI_LINK':
+        case 'ANKI_IMPORT':
         case 'ANKI_RESET':
           return handleAnkiMessage(message);
 
         case 'READER_GET_STATE':
         case 'READER_SET_ENABLED':
         case 'READER_SNAPSHOT':
-          return handleReaderMessage(message, context);
+          return withTrackingOperation(() => handleReaderMessage(message, context));
 
         case 'CUSTOM_SITES_GET':
         case 'CUSTOM_SITE_ADD':
@@ -162,7 +199,7 @@ export function createBackgroundMessageHandler(
           return handleDifficultyMapMessage(context);
 
         case 'SAVE_LOCAL_DIFFICULTY_BAND':
-          return handleSaveLocalDifficultyBand(message, context);
+          return withTrackingOperation(() => handleSaveLocalDifficultyBand(message, context));
 
         case 'GET_VOTE_STATE':
           return handleGetVoteState(message, context);

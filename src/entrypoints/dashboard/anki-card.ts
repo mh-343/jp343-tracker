@@ -1,3 +1,4 @@
+import { readAnkiInfo } from './settings-anki';
 import type { AnkiState, AnkiCollectionState, AnkiDay, AnkiStatus } from '../../types';
 import { STORAGE_KEYS, DEFAULT_SETTINGS } from '../../types';
 import { getLocalDateString, formatStatDuration, shiftDateString } from '../../lib/format-utils';
@@ -9,9 +10,8 @@ interface AnkiView {
   dayStartHour: number;
 }
 
-async function loadView(): Promise<AnkiView | null> {
-  const res = await browser.storage.local.get([STORAGE_KEYS.ANKI, STORAGE_KEYS.SETTINGS]);
-  const state = res[STORAGE_KEYS.ANKI] as AnkiState | undefined;
+async function loadView(state: AnkiState | undefined): Promise<AnkiView | null> {
+  const res = await browser.storage.local.get(STORAGE_KEYS.SETTINGS);
   if (!state || !state.enabled) return null;
   const profile = state.activeCollection;
   const col = profile ? state.collections[profile] : undefined;
@@ -226,12 +226,30 @@ function buildSyncLine(col: AnkiCollectionState): HTMLElement | null {
   return null;
 }
 
+let renderGeneration = 0;
+
 export async function renderAnkiCard(): Promise<void> {
   const card = document.getElementById('ankiCard');
   const body = document.getElementById('ankiCardBody');
   if (!card || !body) return;
 
-  const view = await loadView();
+  const id = ++renderGeneration;
+  card.style.display = 'none';
+  body.replaceChildren();
+  const data = await readAnkiInfo().catch(() => null);
+  const view = await loadView(data?.state);
+  if (id !== renderGeneration) return;
+  if (data && !data.scope) {
+    if (!data.known) return;
+    body.textContent = 'Anki sync is offline. Sign in to connect your Anki profile.';
+    card.style.display = '';
+    return;
+  }
+  if (data?.paused || data?.resetNeeded || data?.state?.missingDecks) {
+    body.textContent = 'Anki sync is paused. Open Settings > Integrations to review your connection.';
+    card.style.display = '';
+    return;
+  }
   if (!view) {
     card.style.display = 'none';
     return;

@@ -1,3 +1,4 @@
+import { trackingScope } from './tracking-store';
 import type { CachedServerSession, JP343UserState, PendingEntry, TrackingSession } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import { withStorageLock } from '../storage-lock';
@@ -99,11 +100,13 @@ export async function applyCustomSiteRename(
   deps: RenameDeps,
   opts: { originalLabelHint?: string; hostHint?: string; resetRequested?: boolean } = {}
 ): Promise<RenameResult> {
+  const initial = trackingScope();
   const title = normalizeCustomTitle(rawTitle);
   if (!title) return { ok: false, localOnly: true, pendingServerSync: false, error: 'Name cannot be empty' };
   const projectId = 'ext_generic_' + videoId;
 
   const upsert = await withStorageLock(async () => {
+    if (initial !== trackingScope()) return { rejected: true as const };
     const state = await getCustomSitesState();
     const existing = state.names[videoId];
     if (!existing && Object.keys(state.names).length >= MAX_CUSTOM_NAMES) {
@@ -138,7 +141,7 @@ export async function applyCustomSiteRename(
     return { rejected: false as const, revision, outcomePromise: queueServerSync(videoId, title) };
   });
 
-  if (upsert.rejected) {
+  if (initial !== trackingScope() || upsert.rejected) {
     return { ok: false, localOnly: true, pendingServerSync: false, error: 'Too many series names' };
   }
 
@@ -160,12 +163,15 @@ export async function applyCustomSiteRename(
 }
 
 export async function resetCustomSiteName(projectId: string, deps: RenameDeps): Promise<RenameResult> {
+  const initial = trackingScope();
   const videoId = projectId.slice('ext_generic_'.length);
   const state = await getCustomSitesState();
+  if (initial !== trackingScope()) return { ok: false, localOnly: true, pendingServerSync: false };
   const record = state.names[videoId];
   if (!record) return { ok: true, localOnly: true, pendingServerSync: false };
   if (!record.originalLabel) {
     await withStorageLock(async () => {
+      if (initial !== trackingScope()) return;
       const fresh = await getCustomSitesState();
       delete fresh.names[videoId];
       await saveCustomSitesState(fresh);
@@ -175,6 +181,7 @@ export async function resetCustomSiteName(projectId: string, deps: RenameDeps): 
   const result = await applyCustomSiteRename(videoId, record.originalLabel, deps, { resetRequested: true });
   if (result.ok && !result.pendingServerSync) {
     await withStorageLock(async () => {
+      if (initial !== trackingScope()) return;
       const fresh = await getCustomSitesState();
       if (fresh.names[videoId]?.resetRequested) {
         delete fresh.names[videoId];
@@ -186,9 +193,11 @@ export async function resetCustomSiteName(projectId: string, deps: RenameDeps): 
 }
 
 export async function flushCustomSiteRenames(deps: RenameDeps): Promise<void> {
+  const initial = trackingScope();
   const state = await getCustomSitesState();
   for (const [videoId, record] of Object.entries(state.names)) {
-    if (record.serverSynced || record.syncAttempts >= MAX_RENAME_SYNC_ATTEMPTS) continue;
+    if (initial !== trackingScope()) return;
+    if (record.localOnly || record.serverSynced || record.syncAttempts >= MAX_RENAME_SYNC_ATTEMPTS) continue;
     const outcome = await queueServerSync(videoId, record.title);
     await writeSyncOutcome(videoId, record.revision, outcome, deps);
   }
@@ -196,18 +205,20 @@ export async function flushCustomSiteRenames(deps: RenameDeps): Promise<void> {
 
 function queueServerSync(videoId: string, title: string): Promise<ServerSyncOutcome> {
   const prev = syncChains.get(videoId) ?? Promise.resolve<ServerSyncOutcome>({ status: 'skipped' });
-  const run = prev.then(() => syncRenameToServer(videoId, title), () => syncRenameToServer(videoId, title));
+  const initial = trackingScope();
+  const run = prev.then(() => syncRenameToServer(videoId, title, initial.revision));
   syncChains.set(videoId, run.catch(() => ({ status: 'failed' as const })));
   return run;
 }
 
-async function syncRenameToServer(videoId: string, title: string): Promise<ServerSyncOutcome> {
+async function syncRenameToServer(videoId: string, title: string, revision: string): Promise<ServerSyncOutcome> {
   let userState = await loadUserState();
   if (!userState?.isLoggedIn) return { status: 'anonymous' };
   const ownerUserId = stableUserId(userState);
   if (ownerUserId === null) return { status: 'skipped' };
   const epoch = await readServerCacheEpoch();
   const scope = { ownerUserId, epoch };
+  if (trackingScope().revision !== revision) return { status: 'skipped' };
   if (!userState.extApiToken) {
     const rec = await attemptRecovery(userState);
     if (rec.status === 'healed' && rec.userState?.extApiToken) {
@@ -216,10 +227,12 @@ async function syncRenameToServer(videoId: string, title: string): Promise<Serve
       return { status: 'skipped' };
     }
   }
+  if (trackingScope().revision !== revision || stableUserId(userState) !== ownerUserId) return { status: 'skipped' };
   const first = await postRename(userState, videoId, title);
   if (first.status !== 'authfail') return { ...first, ...scope };
   const rec = await attemptRecovery(userState);
   if (rec.status === 'healed' && rec.userState?.extApiToken) {
+    if (trackingScope().revision !== revision || stableUserId(rec.userState) !== ownerUserId) return { status: 'skipped' };
     const retry = await postRename(rec.userState, videoId, title);
     return retry.status === 'authfail' ? { status: 'failed', ...scope } : { ...retry, ...scope };
   }

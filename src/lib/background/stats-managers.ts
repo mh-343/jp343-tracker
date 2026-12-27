@@ -113,24 +113,19 @@ export function applyStatsAddition(
   return stats;
 }
 
-export async function updateStats(entry: PendingEntry, mergeMove?: AttentionRetagMove): Promise<void> {
-  await withStorageLock(async () => {
-    try {
-      const settings = await deps.loadSettings();
-      const dsh = settings.dayStartHour || 0;
-      const visibleActive = settings.attentionVisibleActive === true;
-      const stats = applyStatsAddition(await loadStats(), entry, dsh, visibleActive, !mergeMove);
-      if (mergeMove) {
-        const targetDate = getLocalDateString(new Date(mergeMove.entry.date), dsh);
-        shiftAttentionMinutes(stats, targetDate, attentionMinutes(mergeMove.before, visibleActive), -1);
-        shiftAttentionMinutes(stats, targetDate, attentionMinutes(mergeMove.entry, visibleActive), 1);
-      }
-      await browser.storage.local.set({ [STORAGE_KEYS.STATS]: stats });
-      deps.log('[JP343] Stats updated: total=' + Math.round(stats.totalMinutes) + 'm, streak=' + stats.currentStreak);
-    } catch (error) {
-      deps.log('[JP343] Failed to update stats:', error);
-    }
-  });
+export async function statsWithEntry(entry: PendingEntry, mergeMove?: AttentionRetagMove): Promise<ExtensionStats> {
+  const settings = await deps.loadSettings();
+  const dsh = settings.dayStartHour || 0;
+  const visibleActive = settings.attentionVisibleActive === true;
+  const stored = await browser.storage.local.get(STORAGE_KEYS.STATS);
+  const current = (stored[STORAGE_KEYS.STATS] ?? structuredClone(DEFAULT_STATS)) as ExtensionStats;
+  const stats = applyStatsAddition(current, entry, dsh, visibleActive, !mergeMove);
+  if (mergeMove) {
+    const targetDate = getLocalDateString(new Date(mergeMove.entry.date), dsh);
+    shiftAttentionMinutes(stats, targetDate, attentionMinutes(mergeMove.before, visibleActive), -1);
+    shiftAttentionMinutes(stats, targetDate, attentionMinutes(mergeMove.entry, visibleActive), 1);
+  }
+  return stats;
 }
 
 export function recalculateStreak(dailyMinutes: Record<string, number>, dayStartHour = 0): number {

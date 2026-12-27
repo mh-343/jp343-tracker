@@ -6,7 +6,7 @@ import { sessionStartTime } from './late-start';
 const DEBUG_MODE = import.meta.env.DEV;
 const log = DEBUG_MODE ? console.log.bind(console) : (..._args: unknown[]) => {};
 
-function generateId(): string {
+export function generateId(): string {
   return `ext_${crypto.randomUUID()}`;
 }
 
@@ -66,6 +66,42 @@ export function attentionEntryFields(session: TrackingSession): Partial<PendingE
 export function sessionOwnsId(session: TrackingSession, id: unknown): boolean {
   if (id === session.id) return true;
   return typeof id === 'string' && Array.isArray(session.previousIds) && session.previousIds.includes(id);
+}
+
+export function sessionEntry(session: TrackingSession): PendingEntry {
+  const durationMinutes = session.accumulatedMs / 60000;
+
+  const entry: PendingEntry = {
+    id: session.id,
+    trackingOwner: session.trackingOwner,
+    date: new Date(session.startTime).toISOString(),
+    duration_min: durationMinutes,
+    project: session.title,
+    project_id: generateProjectId(
+      session.platform,
+      session.title,
+      session.videoId
+    ),
+    platform: session.platform,
+    source: 'extension',
+    url: session.customSiteHost ? stripToOrigin(session.url) : session.url,
+    thumbnail: session.thumbnailUrl,
+    synced: false,
+    syncedAt: null,
+    syncAttempts: 0,
+    lastSyncError: null,
+    channelId: session.channelId,
+    channelName: session.channelName,
+    channelUrl: session.channelUrl,
+    activityType: session.activityType,
+    langSignal: session.langSignal,
+    langSignalSrc: session.langSignalSrc,
+    serverEntryId: null,
+    ...sensorEntryFields(session),
+    ...attentionEntryFields(session)
+  };
+
+  return entry;
 }
 
 export class TimeTracker {
@@ -175,6 +211,11 @@ export class TimeTracker {
     return true;
   }
 
+  clearSession(): void {
+    this.session = null;
+    this.isInAd = false;
+  }
+
   restoreSession(saved: TrackingSession): void {
     const now = Date.now();
     this.session = { ...saved, lastUpdate: now };
@@ -262,38 +303,7 @@ export class TimeTracker {
       return null;
     }
 
-    const durationMinutes = this.session.accumulatedMs / 60000;
-
-    const entry: PendingEntry = {
-      id: this.session.id,
-      date: new Date(this.session.startTime).toISOString(),
-      duration_min: durationMinutes,
-      project: this.session.title,
-      project_id: generateProjectId(
-        this.session.platform,
-        this.session.title,
-        this.session.videoId
-      ),
-      platform: this.session.platform,
-      source: 'extension',
-      url: this.session.customSiteHost ? stripToOrigin(this.session.url) : this.session.url,
-      thumbnail: this.session.thumbnailUrl,
-      synced: false,
-      syncedAt: null,
-      syncAttempts: 0,
-      lastSyncError: null,
-      channelId: this.session.channelId,
-      channelName: this.session.channelName,
-      channelUrl: this.session.channelUrl,
-      activityType: this.session.activityType,
-      langSignal: this.session.langSignal,
-      langSignalSrc: this.session.langSignalSrc,
-      serverEntryId: null,
-      ...sensorEntryFields(this.session),
-      ...attentionEntryFields(this.session)
-    };
-
-    log('[JP343] Session finalized:', durationMinutes, 'minutes');
+    const entry = sessionEntry(this.session);
 
     this.session = null;
     return entry;

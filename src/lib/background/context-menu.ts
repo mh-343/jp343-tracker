@@ -1,3 +1,4 @@
+import { sendTrackingCommand, withTrackingOperation } from './tracking-store';
 import type { PendingEntry, SavePendingResult, TrackingSession } from '../../types';
 import { tracker } from '../time-tracker';
 import { scheduleStatusBadgeUpdate } from '../badge-service';
@@ -42,7 +43,7 @@ export function initContextMenu(deps: ContextMenuDeps): () => void {
     }
   }
 
-  browser.contextMenus.onClicked.addListener(async (info) => {
+  browser.contextMenus.onClicked.addListener(info => withTrackingOperation(async () => {
     await deps.recoveryReady;
     const session = tracker.getCurrentSession();
     if (!session) return;
@@ -51,11 +52,11 @@ export function initContextMenu(deps: ContextMenuDeps): () => void {
       if (session.isPaused) {
         tracker.resumeSession();
         if (session.tabId) {
-          try { await browser.tabs.sendMessage(session.tabId, { type: 'RESUME_VIDEO' }); } catch { /* ignore */ }
+          try { await sendTrackingCommand(session.tabId, 'RESUME_VIDEO'); } catch { /* ignore */ }
         }
       } else {
         if (session.tabId) {
-          try { await browser.tabs.sendMessage(session.tabId, { type: 'PAUSE_VIDEO' }); } catch { /* ignore */ }
+          try { await sendTrackingCommand(session.tabId, 'PAUSE_VIDEO'); } catch { /* ignore */ }
         }
         tracker.pauseSession();
       }
@@ -65,7 +66,7 @@ export function initContextMenu(deps: ContextMenuDeps): () => void {
 
     if (info.menuItemId === 'jp343-stop') {
       if (session.tabId) {
-        try { await browser.tabs.sendMessage(session.tabId, { type: 'PAUSE_VIDEO' }); } catch { /* ignore */ }
+        try { await sendTrackingCommand(session.tabId, 'PAUSE_VIDEO'); } catch { /* ignore */ }
       }
       const entry = tracker.stopSession();
       if (entry) await deps.savePendingEntry(entry);
@@ -74,7 +75,7 @@ export function initContextMenu(deps: ContextMenuDeps): () => void {
     }
 
     updateTrackingMenu();
-  });
+  }));
 
   return updateTrackingMenu;
 }

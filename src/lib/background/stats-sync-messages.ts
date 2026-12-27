@@ -1,3 +1,4 @@
+import { trackingScope } from './tracking-store';
 import type { ExtensionMessage, DailyGoalsWire } from '../../types';
 import { DEFAULT_STATS, STORAGE_KEYS } from '../../types';
 import { loadPendingEntries } from '../pending-entries';
@@ -45,6 +46,7 @@ export async function handleStatsSyncMessage(
 
     case 'GET_STATS': {
       await context.recoveryReady;
+      const scope = trackingScope();
       const revision = statsSnapshotRevision();
       const liveSessionId = tracker.getCurrentSession()?.id ?? null;
       const livePlayerSessionId = (await getMpchcState()).session?.id ?? null;
@@ -138,7 +140,7 @@ export async function handleStatsSyncMessage(
       if (revision !== statsSnapshotRevision()
           || liveSessionId !== (tracker.getCurrentSession()?.id ?? null)
           || livePlayerSessionId !== ((await getMpchcState()).session?.id ?? null)
-          || todayStr !== getLocalDateString(new Date(), dsh)) {
+          || scope !== trackingScope() || todayStr !== getLocalDateString(new Date(), dsh)) {
         return { success: false, error: 'Stats changed' };
       }
 

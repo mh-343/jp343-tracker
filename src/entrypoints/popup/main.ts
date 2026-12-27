@@ -1,3 +1,4 @@
+import { startTrackingPage, pageRevision } from '../../lib/tracking-page';
 // JP343 Extension - Popup UI
 
 import { STORAGE_KEYS, activityAllowsPassive, EMPTY_DAILY_GOALS } from '../../types';
@@ -650,7 +651,7 @@ elements.btnStop.addEventListener('click', async () => {
 
 async function setAttention(attention: AttentionPreference): Promise<void> {
   try {
-    const response = await browser.runtime.sendMessage({ type: 'SET_SESSION_ATTENTION', attention });
+    const response = await browser.runtime.sendMessage({ type: 'SET_SESSION_ATTENTION', trackingRevision: pageRevision(), attention });
     if (response.success) {
       popupAttentionPref = attention;
       await fetchCurrentState();
@@ -740,11 +741,13 @@ popupHeight = initResizeGrabber(elements.resizeGrabber);
 syncPopupHeight();
 
 // Init
-loadAndApplySettings().then(() => fetchAndRenderStats());
-initSpotifyFilterChips();
-manualTrack.loadActiveTabInfo();
-fetchCurrentState();
-fetchPendingEntries();
+void startTrackingPage(() => {
+  loadAndApplySettings().then(() => fetchAndRenderStats());
+  initSpotifyFilterChips();
+  manualTrack.loadActiveTabInfo();
+  fetchCurrentState();
+  fetchPendingEntries();
+});
 
 updateInterval = setInterval(() => {
   tickTimerDisplay();

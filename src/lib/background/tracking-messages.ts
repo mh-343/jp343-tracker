@@ -1,3 +1,4 @@
+import { sendTrackingCommand, trackingScope } from './tracking-store';
 import type { ActivityType, AttentionPreference, ExtensionMessage, LangSignalSource, Platform, TrackingSession, VideoState } from '../../types';
 import { activityAllowsPassive } from '../../types';
 import { loadPendingEntries } from '../pending-entries';
@@ -104,9 +105,10 @@ export async function collectUnflushedTime(
 ): Promise<void> {
   if (!session.tabId || session.platform === 'generic') return;
   try {
-    const response = await browser.tabs.sendMessage(session.tabId, { type: 'GET_CONTENT_TIME' });
+    const response = await sendTrackingCommand(session.tabId, 'GET_CONTENT_TIME');
     if (response && typeof response.unflushedMs === 'number' && sessionOwnsId(session, response.sessionId) && response.unflushedMs > 0) {
-      tracker.addDelta(response.unflushedMs, session.id);
+      const pending = session.splitAt ? Math.min(response.unflushedMs, Date.now() - session.splitAt) : response.unflushedMs;
+      tracker.addDelta(pending, session.id);
       recordDiagnostic?.('unflushed_collected', session.platform);
     }
   } catch {
@@ -286,6 +288,7 @@ export async function handleTrackingMessage(
         const tabId = ('tabId' in message ? message.tabId : undefined) || messageSender.tab?.id;
         const playStartedAt = 'playStartedAt' in message ? message.playStartedAt : undefined;
         const session = tracker.startSession(message.state, tabId, undefined, settings.attentionPreference ?? 'auto', playStartedAt);
+        session.trackingOwner = trackingScope().owner;
         if (!session.trackingMode) {
           session.trackingMode = settings.trackJapaneseOnly ? 'jp_only' : 'all';
         }
@@ -492,8 +495,10 @@ export async function handleTrackingMessage(
           tracker.resumeSession();
           recordDiagnostic?.('heartbeat_resume', message.platform);
         }
-        if (tracker.addDelta(message.deltaMs) && 'attention' in message) {
-          applyAttentionSample(message.attention, message.deltaMs);
+        const delta = session.splitAt ? Math.min(message.deltaMs, Date.now() - session.splitAt) : message.deltaMs;
+        delete session.splitAt;
+        if (tracker.addDelta(delta) && 'attention' in message) {
+          applyAttentionSample(message.attention, delta);
         }
         await context.saveSessionState(tracker.getCurrentSession());
         scheduleStatusBadgeUpdate();
@@ -509,9 +514,10 @@ export async function handleTrackingMessage(
 
       if (session && session.tabId && session.platform !== 'generic') {
         try {
-          const response = await browser.tabs.sendMessage(session.tabId, { type: 'GET_CONTENT_TIME' });
+          const response = await sendTrackingCommand(session.tabId, 'GET_CONTENT_TIME');
           if (response && typeof response.unflushedMs === 'number' && sessionOwnsId(session, response.sessionId)) {
-            durationMs = session.accumulatedMs + response.unflushedMs;
+            const delta = session.splitAt ? Math.min(response.unflushedMs, Date.now() - session.splitAt) : response.unflushedMs;
+            durationMs = session.accumulatedMs + delta;
             if (response.unflushedMs > 0 && session.isPaused) {
               tracker.resumeSession();
               recordDiagnostic?.('heartbeat_resume', session.platform);
@@ -554,7 +560,7 @@ export async function handleTrackingMessage(
       const sessionBeforeStop = tracker.getCurrentSession();
       if (sessionBeforeStop?.tabId) {
         try {
-          await browser.tabs.sendMessage(sessionBeforeStop.tabId, { type: 'PAUSE_VIDEO' });
+          await sendTrackingCommand(sessionBeforeStop.tabId, 'PAUSE_VIDEO');
         } catch { /* ignore */ }
       }
       if (sessionBeforeStop) await collectUnflushedTime(sessionBeforeStop, recordDiagnostic);
@@ -573,7 +579,7 @@ export async function handleTrackingMessage(
       const sessionToPause = tracker.getCurrentSession();
       if (sessionToPause?.tabId) {
         try {
-          await browser.tabs.sendMessage(sessionToPause.tabId, { type: 'PAUSE_VIDEO' });
+          await sendTrackingCommand(sessionToPause.tabId, 'PAUSE_VIDEO');
         } catch { /* ignore */ }
       }
       tracker.pauseSession();
@@ -588,7 +594,7 @@ export async function handleTrackingMessage(
       const resumedSession = tracker.getCurrentSession();
       if (resumedSession?.tabId) {
         try {
-          await browser.tabs.sendMessage(resumedSession.tabId, { type: 'RESUME_VIDEO' });
+          await sendTrackingCommand(resumedSession.tabId, 'RESUME_VIDEO');
         } catch { /* ignore */ }
       }
       await context.saveSessionState(resumedSession);
@@ -746,6 +752,7 @@ export async function handleTrackingMessage(
       };
 
       const session = tracker.startSession(manualState, message.tabId as number, message.activityType as ActivityType, settings.attentionPreference ?? 'auto');
+      session.trackingOwner = trackingScope().owner;
       if (!session.trackingMode) {
         session.trackingMode = settings.trackJapaneseOnly ? 'jp_only' : 'all';
       }

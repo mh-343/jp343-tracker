@@ -102,7 +102,11 @@ export interface VideoState {
   contentType?: SpotifyContentType;
 }
 
+export type TrackingOwner = `account:${number}` | `anonymous:${string}` | 'legacy';
+
 export interface TrackingSession {
+  trackingOwner?: TrackingOwner;
+  splitAt?: number;
   id: string;
   platform: Platform;
   title: string;
@@ -143,6 +147,7 @@ export interface TrackingSession {
 }
 
 export interface PendingEntry {
+  trackingOwner?: TrackingOwner;
   syncState?: import('../lib/sync-policy').EntrySyncState;
   id: string;
   date: string;
@@ -197,6 +202,12 @@ export interface DeletedEntrySnapshot {
 }
 
 export type SavePendingResult = 'saved' | 'merged' | 'duplicate' | 'error' | 'skipped';
+
+export interface AuthSnapshot {
+  ownerUserId: number | null;
+  epoch: number;
+  token: string | null;
+}
 
 export interface JP343UserState {
   isLoggedIn: boolean;
@@ -354,6 +365,8 @@ export interface SettingsPullResponse {
 }
 
 export type ExtensionMessage =
+  | { type: 'GET_TRACKING_SCOPE' }
+  | { type: 'REVIEW_TRACKING'; revision: string; ids?: string[]; backup?: boolean; action?: 'keep' | 'preferences' }
   | { type: 'VIDEO_PLAY'; platform: Platform; state: VideoState; tabId?: number; playStartedAt?: number }
   | { type: 'VIDEO_PAUSE'; platform: Platform; sessionId?: string }
   | { type: 'VIDEO_ENDED'; platform: Platform; state?: VideoState; sessionId?: string; videoId?: string }
@@ -368,7 +381,7 @@ export type ExtensionMessage =
   | { type: 'GET_PENDING_ENTRIES' }
   | { type: 'DELETE_PENDING_ENTRY'; entryId: string; entrySnapshot?: PendingEntry }
   | { type: 'DELETE_SERVER_ENTRY'; serverEntryId: number; entrySnapshot: PendingEntry }
-  | { type: 'COMMIT_EXTENSION_AUTH_STATE'; transition: AuthTransition; userState?: JP343UserState | null; displayName?: string }
+  | { type: 'COMMIT_EXTENSION_AUTH_STATE'; expected?: AuthSnapshot; transition: AuthTransition; userState?: JP343UserState | null; displayName?: string }
   | { type: 'GET_DELETED_ENTRIES' }
   | { type: 'RESTORE_DELETED_ENTRY'; entryId: string }
   | { type: 'PURGE_DELETED_ENTRY'; entryId: string }
@@ -397,7 +410,7 @@ export type ExtensionMessage =
   | { type: 'RETRY_PENDING_SYNC'; entryIds?: string[] }
   | { type: 'GET_SYNC_STATUS' }
   | { type: 'REMOVE_BLOCKED_SYNC_ENTRY'; entryId: string }
-  | { type: 'IMPORT_PENDING_BACKUP'; entries: PendingEntry[]; stats: ExtensionStats; dayStartHour: number }
+  | { type: 'IMPORT_PENDING_BACKUP'; entries: PendingEntry[]; stats: ExtensionStats; settings?: ExtensionSettings }
   | { type: 'OPEN_DASHBOARD' }
   | { type: 'DIAGNOSTIC_EVENT'; code: string; platform?: Platform }
   | { type: 'GET_DIAGNOSTICS' }
@@ -413,12 +426,13 @@ export type ExtensionMessage =
   | { type: 'GSM_IMPORT_START'; games: string[] }
   | { type: 'GET_GSM_IMPORT_STATUS' }
   | { type: 'GET_ANKI_STATE' }
-  | { type: 'SET_ANKI_ENABLED'; enabled: boolean }
+  | { type: 'SET_ANKI_ENABLED'; enabled: boolean; scope: AnkiScope }
   | { type: 'ANKI_SYNC_NOW' }
   | { type: 'GET_ANKI_DECKS' }
-  | { type: 'SET_ANKI_DECKS'; decks: string[] }
-  | { type: 'ANKI_FLUSH_AND_RESET' }
-  | { type: 'ANKI_RESET' }
+  | { type: 'SET_ANKI_DECKS'; decks: string[]; scope: AnkiScope; confirmed: true; rename?: boolean }
+  | { type: 'ANKI_LINK'; scope: AnkiScope }
+  | { type: 'ANKI_IMPORT'; ankiState: AnkiState; scope: AnkiScope }
+  | { type: 'ANKI_RESET'; scope: AnkiScope; confirmed: true }
   | { type: 'READER_SNAPSHOT'; source: Platform; volumes: Record<string, ReaderVolumeSnapshot> }
   | { type: 'READER_SET_ENABLED'; source: Platform; enabled: boolean }
   | { type: 'READER_GET_STATE'; source: Platform }
@@ -519,6 +533,24 @@ export interface AnkiCollectionState {
   fullPullTriedAt?: number;
 }
 
+export interface AnkiScope {
+  ownerUserId: number;
+  epoch: number;
+  revision: number;
+  profile: string | null;
+}
+
+export interface AnkiInfo {
+  scope: AnkiScope | null;
+  known?: boolean;
+  state?: AnkiState;
+  paused?: boolean;
+  conflict?: boolean;
+  resetNeeded?: boolean;
+  selectedCount?: number;
+  decks?: string[];
+}
+
 export interface AnkiState {
   schemaVersion: number;
   enabled: boolean;
@@ -528,6 +560,7 @@ export interface AnkiState {
   activeCollection: string | null;
   collections: Record<string, AnkiCollectionState>;
   pendingServerReset?: boolean;
+  missingDecks?: boolean;
 }
 
 export const ANKI_SCHEMA_VERSION = 2;
@@ -561,6 +594,7 @@ export interface ReaderVolumeSnapshot {
 }
 
 export interface ReaderBaseline {
+  completed?: boolean;
   lastEffectiveMin: number;
   lastChars: number;
   // highest chars credited; missing = lastChars
@@ -579,7 +613,6 @@ export interface ReaderState {
   completedVolumes: Record<string, boolean>;
   // pids with an unconfirmed completion push
   pendingCompletionPushes: string[];
-  // account this tracking belongs to; switch clears it
   ownerId: number | null;
   // ttsu: old title id -> content id
   contentIds?: Record<string, string>;
@@ -640,6 +673,9 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
 };
 
 export const STORAGE_KEYS = {
+  TRACKING_SCOPE: 'jp343_tracking_scope',
+  TRACKING_ARCHIVE: 'jp343_tracking_archive',
+  TRACKING_LEGACY: 'jp343_tracking_legacy',
   SYNC_QUEUE: 'jp343_extension_sync_queue',
   SECOND_COPY: 'jp343_second_copy',
   PENDING: 'jp343_extension_pending',
@@ -695,6 +731,7 @@ export interface CustomSite {
 }
 
 export interface CustomSiteName {
+  localOnly?: boolean;
   title: string;
   host: string;
   originalLabel: string;

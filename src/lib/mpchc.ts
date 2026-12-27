@@ -24,6 +24,7 @@ export interface MpchcSession {
 export type MpchcStatus = 'off' | 'idle' | 'playing' | 'paused' | 'unreachable' | 'error' | 'permission_needed' | 'unsupported';
 
 export interface MpchcState {
+  revision?: string;
   enabled: boolean;
   session: MpchcSession | null;
   status: MpchcStatus;

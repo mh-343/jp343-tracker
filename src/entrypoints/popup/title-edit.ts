@@ -1,3 +1,4 @@
+import { pageRevision } from '../../lib/tracking-page';
 import type { TrackingSession } from '../../types';
 import { isImeComposing } from '../../lib/ime';
 
@@ -57,7 +58,7 @@ export function initTitleEdit(options: TitleEditOptions): void {
         input.disabled = true;
         try {
           const res = await browser.runtime.sendMessage({
-            type: 'UPDATE_SESSION_TITLE',
+            type: 'UPDATE_SESSION_TITLE', trackingRevision: pageRevision(),
             title: newTitle
           });
           if (res?.success) {

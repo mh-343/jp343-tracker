@@ -1,8 +1,9 @@
+import { trackingScope } from './tracking-store';
 import type { DirectSyncResult, JP343UserState } from '../../types';
 import { buildEntryParams } from '../entry-payload';
 import { asRecord, classifySyncResult, protocolFailure, retryAfterTime, syncErrorDetail, SYNC_RETRY_BASE_MS } from '../sync-policy';
 import type { SyncOutcome } from '../sync-policy';
-import { captureServerRequestContext, isContextStillCurrent, loadUserState, type ServerRequestContext } from '../server-cache';
+import { captureServerRequestContext, isCredentialStillCurrent, isContextStillCurrent, loadUserState, type ServerRequestContext } from '../server-cache';
 import type { AuthRecoveryResult } from './auth-recovery';
 import { applySyncOutcomes, markBatchUnavailable, prepareSyncQueue, reserveSyncAttempts, releaseSyncAttempts } from './sync-queue';
 import type { SyncAttempt } from './sync-queue';
@@ -79,9 +80,9 @@ function batchOutcomes(response: WireResponse, attempts: SyncAttempt[]): Map<str
 }
 
 export function createEntrySync(deps: EntrySyncDeps): () => Promise<DirectSyncResult> {
-  let running: Promise<DirectSyncResult> | null = null;
+  const runs = new Map<string, Promise<DirectSyncResult>>();
 
-  async function run(): Promise<DirectSyncResult> {
+  async function run(revision: string): Promise<DirectSyncResult> {
     await prepareSyncQueue();
     let user = await loadUserState();
     if (!user?.isLoggedIn) return { ...emptyResult(), noAuth: true };
@@ -91,7 +92,7 @@ export function createEntrySync(deps: EntrySyncDeps): () => Promise<DirectSyncRe
       if (recovery.status !== 'healed' || !user?.extApiToken) return { ...emptyResult(), noAuth: true, nonceMissing: true };
     }
     let context = await captureServerRequestContext();
-    if (!context || context.credentialKind !== 'token') return { ...emptyResult(), noAuth: true };
+    if (!context || context.credentialKind !== 'token' || trackingScope().revision !== revision) return { ...emptyResult(), noAuth: true };
     deps.onAuthenticated?.();
     let reserved = await reserveSyncAttempts(context);
     if (!reserved.attempts.length) return { ...emptyResult(), deferredUntil: reserved.deferredUntil };
@@ -101,7 +102,8 @@ export function createEntrySync(deps: EntrySyncDeps): () => Promise<DirectSyncRe
     let recovered = false;
 
     async function request(attempts: SyncAttempt[], single: boolean): Promise<{ outcomes: Map<string, SyncOutcome>; response?: WireResponse }> {
-      if (!context || !await isContextStillCurrent(context)) return { outcomes: new Map() };
+      if (!context || !await isContextStillCurrent(context) || !await isCredentialStillCurrent(context)
+        || trackingScope().revision !== revision || attempts.some(a => a.entry.trackingOwner !== `account:${context?.ownerUserId}`)) return { outcomes: new Map() };
       try {
         const response = await postEntries(context, attempts, single, completed, takeovers);
         const outcomes = single
@@ -114,7 +116,7 @@ export function createEntrySync(deps: EntrySyncDeps): () => Promise<DirectSyncRe
             const recovery = await deps.recover(await loadUserState());
             if (recovery.status === 'healed' && recovery.userState?.extApiToken !== token && await isContextStillCurrent(context)) {
               const refreshed = await captureServerRequestContext();
-              if (refreshed?.credentialKind === 'token') {
+              if (refreshed?.credentialKind === 'token' && refreshed.ownerUserId === context.ownerUserId && refreshed.epoch === context.epoch) {
                 context = refreshed;
                 return request(attempts, single);
               }
@@ -140,7 +142,8 @@ export function createEntrySync(deps: EntrySyncDeps): () => Promise<DirectSyncRe
       const applied = await applySyncOutcomes(attempts, received.outcomes, context, waitUntil);
       result.succeeded += applied.succeeded;
       result.failed += applied.failed;
-      if (applied.succeeded) deps.onSuccess(attempts.filter(a => received.outcomes.get(a.entry.id)?.kind === 'success').map(a => a.entry.channelId));
+      if (!applied.succeeded || !await isContextStillCurrent(context)) return;
+      deps.onSuccess(attempts.filter(a => received.outcomes.get(a.entry.id)?.kind === 'success').map(a => a.entry.channelId));
       // sent with legacy_project_id and accepted, duplicate too
       const taken = [...new Set(attempts
         .filter(a => received.outcomes.get(a.entry.id)?.kind === 'success' && takeovers.has(a.entry.project_id))
@@ -175,12 +178,14 @@ export function createEntrySync(deps: EntrySyncDeps): () => Promise<DirectSyncRe
   }
 
   return () => {
-    if (!running) {
-      running = Promise.resolve().then(run).finally(() => {
-        running = null;
-        deps.onSettled();
-      });
-    }
+    const revision = trackingScope().revision;
+    const existing = runs.get(revision);
+    if (existing) return existing;
+    const running = run(revision).finally(() => {
+      runs.delete(revision);
+      if (trackingScope().revision === revision) deps.onSettled();
+    });
+    runs.set(revision, running);
     return running;
   };
 }

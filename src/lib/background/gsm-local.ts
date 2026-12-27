@@ -1,3 +1,4 @@
+import { trackingScope } from './tracking-store';
 import type { PendingEntry } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import type { GsmLocalContext, GsmLocalDiff, GsmLocalStore, GsmStoreDiff } from '../gsm/local-mirror';
@@ -20,7 +21,9 @@ export async function commitGsmStore<S>(
   change: (store: S) => GsmStoreDiff<S> | null | Promise<GsmStoreDiff<S> | null>,
   extra?: (diff: GsmStoreDiff<S>) => Promise<Record<string, unknown>>
 ): Promise<GsmStoreDiff<S> | null> {
+  const scope = trackingScope();
   return withStorageLock(async () => {
+    if (scope !== trackingScope()) return null;
     const diff = await change(await load());
     if (!diff || (!diff.changed && !diff.add.length && !diff.subtract.length)) return diff;
     const write: Record<string, unknown> = { [key]: diff.store, ...(extra ? await extra(diff) : {}) };

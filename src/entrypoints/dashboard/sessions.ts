@@ -1,3 +1,4 @@
+import { pageRevision } from '../../lib/tracking-page';
 import type { PendingEntry, Platform, ActivityType } from '../../types';
 import { PLATFORM_ICONS, platformLabel, type DisplayPlatform } from '../../lib/platform-labels';
 import { activityAllowsPassive } from '../../types';
@@ -31,7 +32,7 @@ async function requestServerEntryDelete(serverEntryId: number, snapshot: Pending
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const response = await browser.runtime.sendMessage({
-        type: 'DELETE_SERVER_ENTRY',
+        type: 'DELETE_SERVER_ENTRY', trackingRevision: pageRevision(),
         serverEntryId,
         entrySnapshot: snapshot
       }) as { success?: boolean; applied?: boolean } | undefined;
@@ -49,7 +50,7 @@ interface RetagResponse {
 
 async function requestRetagPendingEntry(entryId: string, isPassive: boolean): Promise<RetagResponse | undefined> {
   try {
-    return await browser.runtime.sendMessage({ type: 'RETAG_ENTRY', entryId, isPassive }) as RetagResponse | undefined;
+    return await browser.runtime.sendMessage({ type: 'RETAG_ENTRY', trackingRevision: pageRevision(), entryId, isPassive }) as RetagResponse | undefined;
   } catch {
     return { success: false, error: 'Retag failed' };
   }
@@ -59,9 +60,9 @@ async function requestRetagServerEntry(session: ServerSession, isPassive: boolea
   const idStr = String(session.id ?? '');
   try {
     if (/^\d+$/.test(idStr)) {
-      return await browser.runtime.sendMessage({ type: 'RETAG_ENTRY', serverEntryId: session.id, isPassive }) as RetagResponse | undefined;
+      return await browser.runtime.sendMessage({ type: 'RETAG_ENTRY', trackingRevision: pageRevision(), serverEntryId: session.id, isPassive }) as RetagResponse | undefined;
     }
-    return await browser.runtime.sendMessage({ type: 'RETAG_ENTRY', entryId: idStr, isPassive }) as RetagResponse | undefined;
+    return await browser.runtime.sendMessage({ type: 'RETAG_ENTRY', trackingRevision: pageRevision(), entryId: idStr, isPassive }) as RetagResponse | undefined;
   } catch {
     return { success: false, error: 'Retag failed' };
   }
@@ -146,7 +147,7 @@ function attachSeriesRename(
       input.disabled = true;
       try {
         const res = await browser.runtime.sendMessage({
-          type: 'RENAME_CUSTOM_SITE_SERIES',
+          type: 'RENAME_CUSTOM_SITE_SERIES', trackingRevision: pageRevision(),
           projectId,
           title: newTitle,
           previousTitle
@@ -192,7 +193,7 @@ function attachSeriesRename(
       resetBtn.disabled = true;
       try {
         const res = await browser.runtime.sendMessage({
-          type: 'CUSTOM_SITE_NAME_RESET',
+          type: 'CUSTOM_SITE_NAME_RESET', trackingRevision: pageRevision(),
           projectId
         }) as RenameResponse;
         if (res?.success) {
@@ -325,7 +326,7 @@ function createBulkTagToolbar(): HTMLElement {
       setBusy(true);
       let res: RetagResponse | undefined;
       try {
-        res = await browser.runtime.sendMessage({ type: 'BULK_RETAG_UNTAGGED', isPassive }) as RetagResponse | undefined;
+        res = await browser.runtime.sendMessage({ type: 'BULK_RETAG_UNTAGGED', trackingRevision: pageRevision(), isPassive }) as RetagResponse | undefined;
       } catch {
         res = { success: false, error: 'Bulk retag failed' };
       }
@@ -519,7 +520,7 @@ export function renderSessions(entries: PendingEntry[]): void {
           await requestServerEntryDelete(member.serverEntryId, member);
           continue;
         }
-        await browser.runtime.sendMessage({ type: 'DELETE_PENDING_ENTRY', entryId: member.id, entrySnapshot: member });
+        await browser.runtime.sendMessage({ type: 'DELETE_PENDING_ENTRY', trackingRevision: pageRevision(), entryId: member.id, entrySnapshot: member });
       }
       requestRefresh();
     });
@@ -689,7 +690,7 @@ function createServerSessionItem(group: ServerSessionGroup): HTMLElement {
       if (!idStr) continue;
       if (!/^\d+$/.test(idStr)) {
         // Local entry shown in the merged list
-        await browser.runtime.sendMessage({ type: 'DELETE_PENDING_ENTRY', entryId: idStr });
+        await browser.runtime.sendMessage({ type: 'DELETE_PENDING_ENTRY', trackingRevision: pageRevision(), entryId: idStr });
         continue;
       }
       if (!await requestServerEntryDelete(Number(idStr), serverSessionToPendingEntry(member))) continue;

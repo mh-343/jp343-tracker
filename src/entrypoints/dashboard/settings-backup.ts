@@ -1,4 +1,7 @@
-import type { ExtensionSettings, PendingEntry, ExtensionStats, AnkiState, AnkiCollectionState, JP343UserState } from '../../types';
+import type { LegacyData, TrackingScope } from '../../lib/background/tracking-store';
+import { pageRevision, verifyPageRevision } from '../../lib/tracking-page';
+import { readAnkiInfo } from './settings-anki';
+import type { ExtensionSettings, PendingEntry, ExtensionStats, AnkiState, AnkiCollectionState } from '../../types';
 import { STORAGE_KEYS, DEFAULT_SETTINGS, ANKI_SCHEMA_VERSION } from '../../types';
 import { getLocalDateString } from '../../lib/format-utils';
 import { invalidateSessionCache } from './sessions';
@@ -9,7 +12,7 @@ interface ExportData {
   exportedAt: string;
   extensionVersion: string;
   data: {
-    settings: ExtensionSettings;
+    settings?: ExtensionSettings;
     entries: PendingEntry[];
     stats: ExtensionStats;
     anki?: AnkiState;
@@ -27,7 +30,7 @@ export function buildExportImportPanel(container: HTMLElement): void {
 
   const desc = document.createElement('div');
   desc.className = 'settings-row-desc';
-  desc.textContent = 'Backup your sessions, stats, and settings as a JSON file.';
+  desc.textContent = 'Back up your current sessions, stats and settings. Restored sessions require review. Backup totals are restored when local history is empty. Existing totals are kept.';
   desc.style.marginBottom = '16px';
   section.appendChild(desc);
 
@@ -64,23 +67,31 @@ async function handleExport(statusContainer: HTMLElement): Promise<void> {
   try {
     const result = await browser.storage.local.get([
       STORAGE_KEYS.PENDING,
+      STORAGE_KEYS.TRACKING_SCOPE,
+      STORAGE_KEYS.TRACKING_LEGACY,
       STORAGE_KEYS.STATS,
-      STORAGE_KEYS.SETTINGS,
-      STORAGE_KEYS.ANKI
+      STORAGE_KEYS.SETTINGS
     ]);
 
+    const scope = result[STORAGE_KEYS.TRACKING_SCOPE] as TrackingScope;
+    const history = result[STORAGE_KEYS.TRACKING_LEGACY] as LegacyData;
+    const restored = new Set(history.imported?.filter(item => item.owner === scope.owner && !item.fromGuest).map(item => item.id));
+    const local = history.entries.filter(entry => restored.has(entry.id));
+    const others = new Set(history.imported?.filter(item => item.owner !== scope.owner).map(item => item.id));
+    const waiting = history.entries.filter(entry => !restored.has(entry.id) && !others.has(entry.id)).length;
     const data: ExportData = {
       exportVersion: 1,
       exportedAt: new Date().toISOString(),
       extensionVersion: browser.runtime.getManifest().version,
       data: {
-        settings: result[STORAGE_KEYS.SETTINGS] || { ...DEFAULT_SETTINGS },
-        entries: result[STORAGE_KEYS.PENDING] || [],
-        stats: result[STORAGE_KEYS.STATS] || { totalMinutes: 0, dailyMinutes: {}, lastActiveDate: '', currentStreak: 0 },
-        anki: result[STORAGE_KEYS.ANKI] as AnkiState | undefined
+        settings: (result[STORAGE_KEYS.SETTINGS] as ExtensionSettings | undefined) ?? { ...DEFAULT_SETTINGS },
+        entries: [...((result[STORAGE_KEYS.PENDING] as PendingEntry[] | undefined) ?? []), ...local],
+        stats: (result[STORAGE_KEYS.STATS] as ExtensionStats | undefined) ?? { totalMinutes: 0, dailyMinutes: {}, lastActiveDate: '', currentStreak: 0 },
+        anki: (await readAnkiInfo()).state
       }
     };
 
+    await verifyPageRevision();
     const json = JSON.stringify(data, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -89,7 +100,9 @@ async function handleExport(statusContainer: HTMLElement): Promise<void> {
     a.download = `jp343-backup-${getLocalDateString()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showStatus(statusContainer, 'Export downloaded', 'success');
+    showStatus(statusContainer, 'Export downloaded' + (waiting
+      ? `. ${waiting} session${waiting === 1 ? ' is' : 's are'} still waiting for review and not included. Open Session History and choose Save local copy to keep ${waiting === 1 ? 'it' : 'them'} too.`
+      : ''), 'success');
   } catch (error) {
     showStatus(statusContainer, 'Export failed: ' + (error instanceof Error ? error.message : 'Unknown error'), 'error');
   }
@@ -142,7 +155,7 @@ function showImportPreview(container: HTMLElement, data: ExportData): void {
   const btnEntriesOnly = document.createElement('button');
   btnEntriesOnly.type = 'button';
   btnEntriesOnly.className = 'import-btn';
-  btnEntriesOnly.textContent = 'Import sessions only';
+  btnEntriesOnly.textContent = 'Restore sessions and stats';
   btnEntriesOnly.addEventListener('click', () => {
     executeImport(data, false, container);
   });
@@ -150,7 +163,7 @@ function showImportPreview(container: HTMLElement, data: ExportData): void {
   const btnAll = document.createElement('button');
   btnAll.type = 'button';
   btnAll.className = 'import-btn-secondary';
-  btnAll.textContent = 'Import sessions + settings';
+  btnAll.textContent = 'Restore sessions, stats and settings';
   btnAll.addEventListener('click', () => {
     executeImport(data, true, container);
   });
@@ -162,7 +175,7 @@ function showImportPreview(container: HTMLElement, data: ExportData): void {
   btnCancel.addEventListener('click', () => { preview.remove(); });
 
   actions.appendChild(btnEntriesOnly);
-  actions.appendChild(btnAll);
+  if (data.data.settings) actions.appendChild(btnAll);
   actions.appendChild(btnCancel);
   preview.appendChild(actions);
   container.appendChild(preview);
@@ -200,54 +213,35 @@ function sanitizeImportedAnki(raw: unknown): AnkiState | null {
 
 async function executeImport(data: ExportData, includeSettings: boolean, statusContainer: HTMLElement): Promise<void> {
   try {
-    const updates: Record<string, unknown> = {};
+    await verifyPageRevision();
+    let ankiNote = '';
     if (data.data.anki) {
-      const cleanAnki = sanitizeImportedAnki(data.data.anki);
-      if (cleanAnki) updates[STORAGE_KEYS.ANKI] = cleanAnki;
-    }
-
-    let isLoggedIn = false;
-    let importDayStartHour: number;
-    if (includeSettings && data.data.settings) {
-      const imported = { ...DEFAULT_SETTINGS, ...data.data.settings };
-      imported.dayStartHour = Math.max(0, Math.min(6, imported.dayStartHour || 0));
-      importDayStartHour = imported.dayStartHour;
-
-      const userResult = await browser.storage.local.get(STORAGE_KEYS.USER);
-      const userState = userResult[STORAGE_KEYS.USER] as JP343UserState | undefined;
-      isLoggedIn = !!userState?.extApiToken;
-      if (isLoggedIn) {
-        delete (imported as Record<string, unknown>).blockedChannels;
-        delete (imported as Record<string, unknown>).whitelistedChannels;
-      }
-
-      updates[STORAGE_KEYS.SETTINGS] = imported;
-    } else {
-      const current = await browser.storage.local.get(STORAGE_KEYS.SETTINGS);
-      const currentSettings = current[STORAGE_KEYS.SETTINGS] as ExtensionSettings | undefined;
-      importDayStartHour = Math.max(0, Math.min(6, currentSettings?.dayStartHour || 0));
+      const state = sanitizeImportedAnki(data.data.anki);
+      const { scope } = await readAnkiInfo();
+      const restored = state && scope && await browser.runtime.sendMessage({ type: 'ANKI_IMPORT', scope, ankiState: state });
+      ankiNote = restored?.success ? '. Connect your Anki profile to resume.' : '. Anki was skipped. Keep your backup.';
     }
 
     const result = await browser.runtime.sendMessage({
-      type: 'IMPORT_PENDING_BACKUP', entries: data.data.entries, stats: data.data.stats, dayStartHour: importDayStartHour
-    }) as { success?: boolean; data?: { added: number }; error?: string };
+      type: 'IMPORT_PENDING_BACKUP', trackingRevision: pageRevision(),
+      entries: data.data.entries, stats: data.data.stats,
+      settings: includeSettings ? data.data.settings : undefined
+    }) as { success?: boolean; data?: { added: number; statsRestored: boolean }; error?: string };
     if (!result?.success || !result.data) throw new Error(result?.error || 'Import failed');
     const added = result.data.added;
-    await browser.storage.local.set(updates);
+    await verifyPageRevision();
     invalidateSessionCache();
     document.dispatchEvent(new CustomEvent('jp343:refresh'));
 
-    if (includeSettings && isLoggedIn) {
-      browser.runtime.sendMessage({ type: 'PULL_CHANNELS' }).catch(() => {});
-    }
 
     const preview = statusContainer.querySelector('.import-preview');
     if (preview) preview.remove();
 
     const msg = added > 0
-      ? `${added} new sessions added` + (includeSettings ? ' and settings applied' : '')
+      ? `${added} sessions saved for review` + (includeSettings ? ' and settings applied' : '')
       : 'No new sessions found (all already present)' + (includeSettings ? ', settings applied' : '');
-    showStatus(statusContainer, msg, 'success');
+    const totals = result.data.statsRestored ? '. Local stats restored.' : '. Local stats unchanged. Keep your backup.';
+    showStatus(statusContainer, msg + totals + ankiNote, 'success');
   } catch (error) {
     showStatus(statusContainer, 'Import failed: ' + (error instanceof Error ? error.message : 'Unknown error'), 'error');
   }

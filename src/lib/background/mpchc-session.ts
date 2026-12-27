@@ -10,8 +10,8 @@ export function isMpchcEnded(snapshot: MpchcSnapshot | null): boolean {
   return snapshot?.state === 1 && snapshot.duration > 0 && snapshot.position >= snapshot.duration - MPCHC_END_TOLERANCE_MS;
 }
 
-export async function mpchcEntry(session: MpchcSession): Promise<PendingEntry | null> {
-  if (session.accumulatedMs < 60_000) return null;
+export async function mpchcEntry(session: MpchcSession, split = false): Promise<PendingEntry | null> {
+  if (session.accumulatedMs < (split ? 1 : 60_000)) return null;
   const stem = session.file.replace(/\.[^.]+$/, '');
   let projectId = generateProjectId('mpchc', session.file, null);
   if (/[^\x00-\x7f]/.test(stem) || !/[a-z0-9]/i.test(stem)) {

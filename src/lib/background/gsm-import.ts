@@ -1,3 +1,4 @@
+import { trackingReady, trackingScope } from './tracking-store';
 import type { ExtensionSettings, JP343UserState, PendingEntry } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import { stableUserId } from '../auth-helpers';
@@ -39,6 +40,7 @@ interface GsmImportDeps {
 }
 
 interface ScanContext {
+  revision: string;
   enabledAt: number;
   dbId: string;
   games: GsmGame[];
@@ -97,6 +99,7 @@ async function scanHistory(ctx: ScanContext, first: string, last: string): Promi
 
 // null: GSM has no games yet
 async function scanContext(): Promise<ScanContext | null> {
+  const revision = trackingScope().revision;
   const state = await getGsmState();
   if (!state.enabled || state.enabledAt === null) throw new GsmImportScanError('not_enabled');
   const access = await gsmAccess();
@@ -113,7 +116,7 @@ async function scanContext(): Promise<ScanContext | null> {
   const identity = resolveGsmDbIdentity(state.dbId, state.knownGameUuids, games.map(game => game.uuid));
   if (!identity) return null;
   if (identity.changed || !state.dbId) throw new GsmImportScanError('not_ready');
-  return { enabledAt: state.enabledAt, dbId: state.dbId, games, origin };
+  return { revision, enabledAt: state.enabledAt, dbId: state.dbId, games, origin };
 }
 
 async function scanItems(ctx: ScanContext, first: string | null): Promise<{ items: GsmImportItem[]; games: WireGame[] }> {
@@ -132,7 +135,7 @@ async function scanItems(ctx: ScanContext, first: string | null): Promise<{ item
 }
 
 async function addItems(ctx: ScanContext, items: GsmImportItem[], games: WireGame[], selected: Set<string>): Promise<void> {
-  await commit(await dayStartHour(), async store => addGsmImportSessions(store, await loadGsmLocalStore(), items, games, {
+  await commit(await dayStartHour(), async store => trackingScope().revision !== ctx.revision ? null : addGsmImportSessions(store, await loadGsmLocalStore(), items, games, {
     enabledAt: ctx.enabledAt, selected, now: Date.now(),
   }));
   if (hasGsmImportPending(await loadGsmImportStore())) void uploadGsmImport();
@@ -167,16 +170,17 @@ export async function startGsmImport(selectedGames: unknown): Promise<{ ok: true
 
 // poller hook: imports deferred sessions once they rest
 export async function settleGsmImportDeferred(input: { enabledAt: number; dbId: string; games: GsmGame[]; origin: string }): Promise<void> {
+  const revision = trackingScope().revision;
   const store = await loadGsmImportStore();
-  if (!store.deferred.length) return;
+  if (trackingScope().revision !== revision || !store.deferred.length) return;
   const now = Date.now();
   const first = addDays(localDayKey(input.enabledAt * 1000), -1);
   if (store.enabledAt !== input.enabledAt || dayRange(first, localDayKey(now)).length > DEFERRED_MAX_DAYS) {
-    await commit(await dayStartHour(), current => clearGsmImportDeferred(current, now));
+    await commit(await dayStartHour(), current => trackingScope().revision === revision ? clearGsmImportDeferred(current, now) : null);
     return;
   }
   if (store.deferredCheckedAt !== null && now - store.deferredCheckedAt < DEFERRED_CHECK_MS) return;
-  const ctx: ScanContext = { enabledAt: input.enabledAt, dbId: input.dbId, games: input.games, origin: input.origin };
+  const ctx: ScanContext = { revision: trackingScope().revision, enabledAt: input.enabledAt, dbId: input.dbId, games: input.games, origin: input.origin };
   const { items, games } = await scanItems(ctx, first);
   await addItems(ctx, items, games, new Set(store.deferred));
 }
@@ -212,14 +216,17 @@ async function armUpload(on: boolean): Promise<void> {
 }
 
 async function uploadOnce(): Promise<void> {
+  await trackingReady();
+  const scope = trackingScope();
   const store = await loadGsmImportStore();
   if (!hasGsmImportPending(store)) { await armUpload(false); return; }
   await armUpload(true);
   const dsh = await dayStartHour();
   const setStatus = (status: GsmImportUploadStatus): Promise<GsmImportDiff | null> =>
-    commit(dsh, current => setGsmImportUploadStatus(current, status));
+    commit(dsh, current => scope === trackingScope() ? setGsmImportUploadStatus(current, status) : null);
   let server = await gsmSignedInContext(deps.recover);
   if (!server) { await setStatus('signed_out'); return; }
+  if (scope !== trackingScope()) return;
   const owner = server.ownerUserId;
   const calls = buildGsmImportCalls(store, owner).slice(0, MAX_UPLOAD_CALLS);
   if (!calls.length) { await setStatus('other_account'); return; }
@@ -230,22 +237,24 @@ async function uploadOnce(): Promise<void> {
     const call = refreshGsmImportCall(await loadGsmImportStore(), planned, owner);
     if (!call) continue;
     await awaitGsmCallGap();
-    if (!await isContextStillCurrent(server)) { status = 'signed_out'; break; }
+    if (scope !== trackingScope() || !await isContextStillCurrent(server)) { status = 'signed_out'; break; }
     let outcome = await postGsmImport(server, call);
     if (outcome.kind === 'auth' && !recovered) {
       recovered = true;
       const token = server.credential;
       const recovery = await deps.recover(await loadUserState());
       const refreshed = recovery.status === 'healed' ? await captureServerRequestContext() : null;
-      if (refreshed?.credentialKind === 'token' && refreshed.credential !== token && refreshed.ownerUserId === owner) {
+      if (refreshed?.credentialKind === 'token' && refreshed.credential !== token && refreshed.ownerUserId === owner && refreshed.epoch === server.epoch) {
         server = refreshed;
         await awaitGsmCallGap();
+        if (scope !== trackingScope() || !await isContextStillCurrent(server)) return;
         outcome = await postGsmImport(server, call);
       }
     }
     if (outcome.kind === 'auth') { status = 'signed_out'; break; }
     if (outcome.kind === 'retry') { status = 'server_unavailable'; break; }
     if (outcome.kind === 'ok' && outcome.days.some(day => day.inserted > 0)) inserted = true;
+    if (scope !== trackingScope() || !await isContextStillCurrent(server)) return;
     const result = outcome;
     await commit(dsh, current => applyGsmImportOutcome(current, call, result, owner, Date.now()));
   }

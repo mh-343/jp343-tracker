@@ -58,7 +58,7 @@ export async function getActiveProfile(): Promise<string | null> {
   try {
     const name = await ankiInvoke<string>('getActiveProfile');
     if (typeof name !== 'string') return null;
-    return name.length > 0 ? name : 'default';   // empty = default
+    return name.trim() ? name : null;
   } catch {
     return null;   // do not guess on error
   }
@@ -68,27 +68,44 @@ export async function getDeckNames(): Promise<string[]> {
   return ankiInvoke<string[]>('deckNames');
 }
 
+export class AnkiProfileChanged extends Error {}
+
+export async function inProfile<T>(profile: string, read: () => Promise<T>): Promise<T> {
+  const check = async () => {
+    if (await getActiveProfile() !== profile) throw new AnkiProfileChanged('Check the active Anki profile.');
+  };
+  await check();
+  try {
+    return await read();
+  } finally {
+    await check();
+  }
+}
+
 // one deck id per call
 export async function pullReviews(decks: string[], startId: number, timeoutMs = PULL_TIMEOUT_MS): Promise<Revlog[]> {
   if (decks.length === 0) return [];
   const actions = decks.map(deck => ({ action: 'cardReviews', params: { deck, startID: startId } }));
   const results = await ankiInvoke<unknown[]>('multi', { actions }, timeoutMs);
+  if (!Array.isArray(results) || results.length !== decks.length) throw new AnkiError('Incomplete deck data');
   const reviews: Revlog[] = [];
   for (const entry of results) {
     for (const row of normalizeMultiEntry(entry)) {
-      if (Array.isArray(row) && row.length >= 9) reviews.push(row as Revlog);
+      if (!Array.isArray(row) || row.length < 9 || !Number.isFinite(row[0])) throw new AnkiError('Invalid review');
+      reviews.push(row as Revlog);
     }
   }
   return reviews;
 }
 
 // whole history, one request per deck
-export async function pullAllReviews(decks: string[]): Promise<Revlog[]> {
+export async function pullAllReviews(profile: string, decks: string[]): Promise<Revlog[]> {
   const reviews: Revlog[] = [];
   for (const deck of decks) {
-    const rows = await ankiInvoke<unknown>('cardReviews', { deck, startID: 0 }, PULL_TIMEOUT_MS);
-    for (const row of Array.isArray(rows) ? rows : []) {
-      if (Array.isArray(row) && row.length >= 9) reviews.push(row as Revlog);
+    const rows = await inProfile(profile, () => ankiInvoke<unknown>('cardReviews', { deck, startID: 0 }, PULL_TIMEOUT_MS));
+    for (const row of normalizeMultiEntry(rows)) {
+      if (!Array.isArray(row) || row.length < 9 || !Number.isFinite(row[0])) throw new AnkiError('Invalid review');
+      reviews.push(row as Revlog);
     }
   }
   return reviews;
@@ -120,8 +137,9 @@ export async function maturitySnapshot(selectedDecks: string[]): Promise<Maturit
 function normalizeMultiEntry(entry: unknown): unknown[] {
   if (Array.isArray(entry)) return entry;
   if (entry && typeof entry === 'object' && 'result' in entry) {
-    const result = (entry as { result: unknown }).result;
+    if ('error' in entry && entry.error) throw new AnkiError('Incomplete Anki data');
+    const result = entry.result;
     if (Array.isArray(result)) return result;
   }
-  return [];
+  throw new AnkiError('Missing Anki data');
 }

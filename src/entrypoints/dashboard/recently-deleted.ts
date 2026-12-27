@@ -1,3 +1,4 @@
+import { pageRevision } from '../../lib/tracking-page';
 import type { DeletedEntrySnapshot } from '../../types';
 import { formatDuration, formatSessionDate } from '../../lib/format-utils';
 import { armConfirmButton } from './delete-confirm';
@@ -43,7 +44,7 @@ function createDeletedRow(snap: DeletedEntrySnapshot): HTMLElement {
     let ok = false;
     try {
       const res = await browser.runtime.sendMessage({
-        type: 'RESTORE_DELETED_ENTRY',
+        type: 'RESTORE_DELETED_ENTRY', trackingRevision: pageRevision(),
         entryId: snap.entry.id
       }) as { success?: boolean };
       ok = !!res?.success;
@@ -71,7 +72,7 @@ function createDeletedRow(snap: DeletedEntrySnapshot): HTMLElement {
     let ok = false;
     try {
       const res = await browser.runtime.sendMessage({
-        type: 'PURGE_DELETED_ENTRY',
+        type: 'PURGE_DELETED_ENTRY', trackingRevision: pageRevision(),
         entryId: snap.entry.id
       }) as { success?: boolean };
       ok = !!res?.success;

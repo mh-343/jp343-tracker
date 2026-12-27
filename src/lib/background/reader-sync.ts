@@ -1,5 +1,6 @@
+import { trackingScope, type LegacyData } from './tracking-store';
 import type { ReaderState, ReaderVolumeSnapshot, PendingEntry, JP343UserState } from '../../types';
-import { DEFAULT_READER_STATE, MAX_ENTRY_MIN, SENSOR_VERSION } from '../../types';
+import { DEFAULT_READER_STATE, MAX_ENTRY_MIN, SENSOR_VERSION, STORAGE_KEYS } from '../../types';
 import type { BackgroundMessageContext } from './message-context';
 import type { ReaderSource } from '../reader-sources';
 import { READER_SOURCE_LIST } from '../reader-sources';
@@ -69,7 +70,7 @@ async function pushReadingCompletion(userState: JP343UserState | null, projectId
     completed: '1'
   });
   try {
-    const r = await fetch(ajaxUrl, { method: 'POST', credentials: 'include', body, signal: AbortSignal.timeout(15000) });
+    const r = await fetch(ajaxUrl, { method: 'POST', credentials: 'omit', body, signal: AbortSignal.timeout(15000) });
     if (!r.ok) return 'stop';
     const reply = await r.json().catch(() => null) as { success?: boolean; data?: { code?: string } } | null;
     if (reply?.success === true) return 'done';
@@ -85,7 +86,7 @@ async function pushReadingCompletion(userState: JP343UserState | null, projectId
 async function startCompletionBackfill(source: ReaderSource, userId: number): Promise<void> {
   await withStorageLock(async () => {
     const state = await loadReaderState(source);
-    if (state.ownerId !== null && state.ownerId !== userId) return;
+    if (trackingScope().owner !== `account:${userId}` || (state.ownerId !== null && state.ownerId !== userId)) return;
     if (state.completionBackfillDone?.includes(userId) || state.completionBackfill?.userId === userId) return;
     const pending = Object.keys(state.completedVolumes)
       .filter(id => state.completedVolumes[id])
@@ -98,8 +99,9 @@ async function startCompletionBackfill(source: ReaderSource, userId: number): Pr
   });
 }
 
-async function settleCompletionPush(source: ReaderSource, pid: string, userId: number | null): Promise<void> {
+async function settleCompletionPush(source: ReaderSource, pid: string, userId: number, revision: string): Promise<void> {
   await withStorageLock(async () => {
+    if (trackingScope().revision !== revision) return;
     const state = await loadReaderState(source);
     state.pendingCompletionPushes = state.pendingCompletionPushes.filter(p => p !== pid);
     const backfill = state.completionBackfill;
@@ -115,10 +117,13 @@ async function settleCompletionPush(source: ReaderSource, pid: string, userId: n
 }
 
 async function drainAll(): Promise<void> {
+  const scope = trackingScope();
   const userState = await loadUserState();
   const userId = stableUserId(userState);
+  if (!userId || scope.owner !== `account:${userId}`) return;
   for (const source of READER_SOURCE_LIST) {
-    if (userId !== null && userState?.isLoggedIn && userState.extApiToken) await startCompletionBackfill(source, userId);
+    if (scope !== trackingScope() || !userState?.isLoggedIn || !userState.extApiToken) return;
+    await startCompletionBackfill(source, userId);
     const state = await loadReaderState(source);
     const old = new Set(state.completionBackfill?.pending ?? []);
     // fresh completions go before the re-send
@@ -127,9 +132,10 @@ async function drainAll(): Promise<void> {
       ...state.pendingCompletionPushes.filter(pid => old.has(pid))
     ];
     for (const pid of queue) {
+      if (scope !== trackingScope() || state.ownerId !== userId) return;
       const result = await pushReadingCompletion(userState, pid);
       if (result === 'stop') return;
-      if (result !== 'retry') await settleCompletionPush(source, pid, userId);
+      if (result !== 'retry') await settleCompletionPush(source, pid, userId, scope.revision);
     }
   }
 }
@@ -155,7 +161,9 @@ export async function readerTakeovers(): Promise<Map<string, string>> {
 }
 
 export async function confirmReaderTakeovers(projectIds: string[]): Promise<void> {
+  const scope = trackingScope();
   await withStorageLock(async () => {
+    if (scope !== trackingScope()) return;
     for (const source of READER_SOURCE_LIST) {
       const state = await loadReaderState(source);
       const prefix = `ext_${source.platform}_`;
@@ -167,19 +175,11 @@ export async function confirmReaderTakeovers(projectIds: string[]): Promise<void
   });
 }
 
-// clear tracking when a different account takes over
 export async function adoptReaderOwner(userId: number): Promise<void> {
   for (const source of READER_SOURCE_LIST) {
     await withStorageLock(async () => {
       const state = await loadReaderState(source);
-      if (state.ownerId != null && state.ownerId !== userId) {
-        state.baselines = {};
-        state.completedVolumes = {};
-        state.pendingCompletionPushes = [];
-        state.contentIds = {};
-        state.takeovers = {};
-        state.completionBackfill = null;
-      }
+      if (trackingScope().owner !== `account:${userId}` || (state.ownerId != null && state.ownerId !== userId)) return;
       state.ownerId = userId;
       await saveReaderState(source, state);
     });
@@ -286,6 +286,15 @@ function readingFields(source: ReaderSource, vol: ReaderVolumeSnapshot): Partial
   };
 }
 
+// in a shared browser it may be another reader's book
+async function isOnlyReader(source: ReaderSource): Promise<boolean> {
+  const data = await browser.storage.local.get([STORAGE_KEYS.TRACKING_ARCHIVE, STORAGE_KEYS.TRACKING_LEGACY]);
+  const legacy = data[STORAGE_KEYS.TRACKING_LEGACY] as LegacyData | undefined;
+  const archive = (data[STORAGE_KEYS.TRACKING_ARCHIVE] ?? {}) as Record<string, Record<string, unknown>>;
+  return !legacy?.retained[source.stateKey]
+    && !Object.entries(archive).some(([owner, slot]) => owner.startsWith('account:') || slot[source.stateKey]);
+}
+
 export async function ingestReaderSnapshot(
   source: ReaderSource,
   volumes: Record<string, ReaderVolumeSnapshot>,
@@ -307,6 +316,7 @@ export async function ingestReaderSnapshot(
       snapshot = adopted.volumes;
     }
 
+    const onlyReader = await isOnlyReader(source);
     let creditedTotal = 0;
 
     for (const id of Object.keys(snapshot)) {
@@ -314,14 +324,13 @@ export async function ingestReaderSnapshot(
       if (vol.deleted || !id) continue;
 
       const baseline = state.baselines[id];
-      // first sight counts too; no duration needed
-      if (vol.completed && !state.completedVolumes[id]) {
+      if (vol.completed && !state.completedVolumes[id] && (baseline ? !baseline.completed : onlyReader)) {
         state.completedVolumes[id] = true;
         const pid = generateProjectId(source.platform, '', id);
         if (!state.pendingCompletionPushes.includes(pid)) state.pendingCompletionPushes.push(pid);
       }
       const { baseline: next, minutes: minutesDelta, chars: charsDelta } = readerDelta(baseline, vol, now);
-      state.baselines[id] = next;
+      state.baselines[id] = { ...next, completed: vol.completed };
       if (!baseline) continue;
 
       const elapsedMin = Math.floor((now - baseline.lastObservedAt) / 60000) + WALLCLOCK_SLACK_MIN;
@@ -334,6 +343,7 @@ export async function ingestReaderSnapshot(
         }
         const name = volumeName(source, vol, id);
         entries.push({
+          trackingOwner: trackingScope().owner,
           id: `${source.id}-${id}-${now}`,
           date: new Date(now).toISOString(),
           duration_min: credit,
@@ -354,7 +364,7 @@ export async function ingestReaderSnapshot(
           activityType: 'reading',
           chars: charsDelta,
           ...readingFields(source, vol),
-          readingCompleted: vol.completed,
+          readingCompleted: vol.completed && !!state.completedVolumes[id],
           trackingMode: settings.trackJapaneseOnly ? 'jp_only' : 'all',
           sensorVersion: SENSOR_VERSION
         });

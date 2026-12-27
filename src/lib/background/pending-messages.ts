@@ -1,3 +1,4 @@
+import { trackingScope } from './tracking-store';
 import type { ExtensionMessage, PendingEntry, CachedServerSession, Platform, ActivityType, SavePendingResult } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import { updateBadge } from '../badge-service';
@@ -68,6 +69,9 @@ async function deletePendingById(
   const { deletedEntry, remaining, rejected } = await withStorageLock(async () => {
     const pending = await readSyncPending();
     const deletedEntry = pending.find(e => e.id === entryId);
+    if (!deletedEntry && entrySnapshot?.trackingOwner !== trackingScope().owner) {
+      return { deletedEntry: undefined, remaining: pending.length, rejected: true };
+    }
     if (blockedOnly && (!deletedEntry || deletedEntry.synced || deletedEntry.syncState?.status !== 'blocked' || deletedEntry.serverEntryId != null)) {
       return { deletedEntry: undefined, remaining: pending.length, rejected: true };
     }
@@ -177,6 +181,7 @@ export async function handlePendingMessage(
         }
         const entry: PendingEntry = {
           ...snapshot.entry,
+          trackingOwner: trackingScope().owner,
           synced: false,
           syncedAt: null,
           syncAttempts: 0,

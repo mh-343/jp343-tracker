@@ -1,3 +1,4 @@
+import { trackingScope } from './background/tracking-store';
 import type { Platform, ExtensionDiagnostics, PlatformHealth, DiagnosticError } from '../types';
 import { STORAGE_KEYS, DEFAULT_DIAGNOSTICS, DEFAULT_PLATFORM_HEALTH, PLATFORM_ACTIVITY_TYPE } from '../types';
 import { acknowledgeSyncCounts, readSyncPending, readSyncQueue, syncDiagnosticsAllowed } from './background/sync-queue';
@@ -167,6 +168,7 @@ export async function sendDiagnosticsReport(diagnostics: ExtensionDiagnostics): 
     return false;
   }
   const snapshot = structuredClone(diagnostics);
+  const revision = trackingScope().revision;
   const queue = await readSyncQueue();
   const counts: SyncCounts = structuredClone(queue.counts);
   const pending = await readSyncPending();
@@ -190,6 +192,7 @@ export async function sendDiagnosticsReport(diagnostics: ExtensionDiagnostics): 
 
   try {
     if (!await syncDiagnosticsAllowed()) { await acknowledgeSyncCounts({}); return false; }
+    if (revision !== trackingScope().revision) return false;
     const response = await fetch(DIAGNOSTICS_ENDPOINT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -219,7 +222,7 @@ export async function sendDiagnosticsReport(diagnostics: ExtensionDiagnostics): 
       if (remaining) { sentErrors.set(key, remaining - 1); return false; }
       return true;
     });
-    await acknowledgeSyncCounts(counts);
+    await acknowledgeSyncCounts(counts, revision);
     await saveDiagnostics(diagnostics);
     return true;
   } catch {

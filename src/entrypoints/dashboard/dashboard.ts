@@ -1,3 +1,5 @@
+import { createSyncIssues } from '../popup/sync-issues';
+import { startTrackingPage } from '../../lib/tracking-page';
 import type { PendingEntry, ExtensionStats, JP343UserState, TrackingSession } from '../../types';
 import { DEFAULT_STATS, STORAGE_KEYS } from '../../types';
 import { getLocalDateString } from '../../lib/format-utils';
@@ -69,6 +71,8 @@ async function loadData(): Promise<DashboardData> {
   };
 }
 
+let historyDayStart = 0;
+const localHistory = createSyncIssues(document.getElementById('localHistory')!, () => historyDayStart, true);
 let isRefreshing = false;
 let refreshPending = false;
 let initialLoadDone = false;
@@ -95,6 +99,8 @@ async function refresh(): Promise<void> {
     setLocalAttentionMinutes({ ...(data.stats.dailyActiveMinutes || {}) }, { ...(data.stats.dailyPassiveMinutes || {}) });
     setGoalMinutes(data.goalMinutes);
     setDayStartHour(data.dayStartHour);
+    historyDayStart = data.dayStartHour;
+    if (!initialLoadDone) void localHistory.refresh();
     setAttentionDisplay(data.showAttentionUi);
     setAttentionVisibleActive(data.attentionVisibleActive);
     const todayMinutes = data.stats.dailyMinutes[getLocalDateString(new Date(), data.dayStartHour)] || 0;
@@ -234,24 +240,31 @@ window.addEventListener('unhandledrejection', (event) => {
 });
 window.addEventListener('pagehide', () => { flushErrors(); });
 
-setupThemeToggle();
-setupAuthUI();
-setupTabNav();
-setupCardCollapse();
+void startTrackingPage(() => {
+  setupThemeToggle();
+  setupAuthUI();
+  setupTabNav();
+  setupCardCollapse();
 
-browser.storage.local.get(STORAGE_KEYS.SETTINGS).then(result => {
-  const settings = result[STORAGE_KEYS.SETTINGS];
-  applyDashboardBackground(settings?.backgroundEnabled ?? false, settings?.backgroundOpacity ?? 75);
-  setupGoalEditor(settings?.dailyGoalMinutes ?? 60);
-  applyColorTheme(settings?.colorTheme ?? 'magenta');
+  browser.storage.local.get(STORAGE_KEYS.SETTINGS).then(result => {
+    const settings = result[STORAGE_KEYS.SETTINGS];
+    applyDashboardBackground(settings?.backgroundEnabled ?? false, settings?.backgroundOpacity ?? 75);
+    setupGoalEditor(settings?.dailyGoalMinutes ?? 60);
+    applyColorTheme(settings?.colorTheme ?? 'magenta');
+  });
+  setupSettings();
+  setupActivityGoals();
+  refresh();
+  loadNews();
+  browser.runtime.sendMessage({ type: 'ANKI_SYNC_NOW' }).catch(() => {});
 });
-setupSettings();
-setupActivityGoals();
-refresh();
-loadNews();
-browser.runtime.sendMessage({ type: 'ANKI_SYNC_NOW' }).catch(() => {});
 
 browser.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[STORAGE_KEYS.TRACKING_LEGACY]) void localHistory.refresh();
+  if (area === 'local' && changes[STORAGE_KEYS.USER]) {
+    document.querySelectorAll('[data-anki-panel]').forEach(panel => panel.dispatchEvent(new Event('anki-account-changed')));
+    void renderAnkiCard();
+  }
   if (isLoggingOut) return;
   if (area === 'local' && (
     changes[STORAGE_KEYS.PENDING] ||
