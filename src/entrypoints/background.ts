@@ -96,7 +96,11 @@ export default defineBackground(() => {
 
   browser.runtime.onInstalled.addListener((details) => {
     if (details.reason === 'install') {
-      browser.tabs.create({ url: browser.runtime.getURL('/welcome.html') });
+      void browser.tabs.create({ url: browser.runtime.getURL('/welcome.html') }).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message === 'No current window') return;
+        reportError(message, 'background.ts:welcome', error instanceof Error ? error.stack || '' : '', 'background');
+      });
     }
   });
 
