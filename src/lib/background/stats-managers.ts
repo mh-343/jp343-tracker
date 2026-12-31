@@ -215,19 +215,25 @@ export function attentionRetagBefore(entry: PendingEntry): AttentionRetagBefore 
 }
 
 // Caller must hold the storage lock
+export async function statsWithRetag(moves: AttentionRetagMove[]): Promise<ExtensionStats> {
+  const settings = await deps.loadSettings();
+  const dsh = settings.dayStartHour || 0;
+  const visibleActive = settings.attentionVisibleActive === true;
+  const stored = await browser.storage.local.get(STORAGE_KEYS.STATS);
+  const stats = (stored[STORAGE_KEYS.STATS] ?? structuredClone(DEFAULT_STATS)) as ExtensionStats;
+  for (const { entry, before } of moves) {
+    const entryDate = getLocalDateString(new Date(entry.date), dsh);
+    shiftAttentionMinutes(stats, entryDate, attentionMinutes(before, visibleActive), -1);
+    shiftAttentionMinutes(stats, entryDate, attentionMinutes(entry, visibleActive), 1);
+  }
+  return stats;
+}
+
+// Caller must hold the storage lock
 export async function applyAttentionRetagToStats(moves: AttentionRetagMove[]): Promise<void> {
   if (moves.length === 0) return;
   try {
-    const stats = await loadStats();
-    const settings = await deps.loadSettings();
-    const dsh = settings.dayStartHour || 0;
-    const visibleActive = settings.attentionVisibleActive === true;
-    for (const { entry, before } of moves) {
-      const entryDate = getLocalDateString(new Date(entry.date), dsh);
-      shiftAttentionMinutes(stats, entryDate, attentionMinutes(before, visibleActive), -1);
-      shiftAttentionMinutes(stats, entryDate, attentionMinutes(entry, visibleActive), 1);
-    }
-    await browser.storage.local.set({ [STORAGE_KEYS.STATS]: stats });
+    await browser.storage.local.set({ [STORAGE_KEYS.STATS]: await statsWithRetag(moves) });
   } catch (error) {
     deps.log('[JP343] Failed to apply retag to stats:', error);
   }

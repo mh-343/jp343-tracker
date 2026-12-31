@@ -245,6 +245,7 @@ export interface ExtensionStorage {
   jp343_extension_session: TrackingSession | null;
   jp343_extension_user: JP343UserState | null;
   jp343_extension_settings: ExtensionSettings;
+  jp343_settings_queue?: SettingsQueue | null;
   jp343_extension_stats: ExtensionStats;
   jp343_cached_server_stats?: Record<string, unknown>;
 }
@@ -333,9 +334,18 @@ export interface ChannelOpsResponse {
   };
 }
 
+export const SYNCED_SETTINGS = [
+  'dailyGoalMinutes', 'dayStartHour', 'colorTheme', 'dailyGoals', 'targetStartTimes',
+  'showAttentionUi', 'trackJapaneseOnly', 'hideNonJapanese', 'spotifyContentTypes'
+] as const satisfies readonly (keyof ExtensionSettings)[];
+
+export type SyncedSetting = typeof SYNCED_SETTINGS[number];
+export type SettingsQueue = Partial<Record<SyncedSetting, { revision: string; firstContact?: boolean }>>;
+
 export interface SettingsPushResponse {
   success: boolean;
   data?: {
+    refresh?: boolean;
     message?: string;
     code?: string;
   };
@@ -344,7 +354,8 @@ export interface SettingsPushResponse {
 export interface SettingsPullResponse {
   success: boolean;
   data?: {
-    changed?: false;
+    changed?: boolean;
+    unset_settings?: string[];
     blocked_channels?: BlockedChannel[] | null;
     whitelisted_channels?: WhitelistedChannel[] | null;
     spotify_content_types?: string[] | null;
@@ -391,7 +402,7 @@ export type ExtensionMessage =
   | { type: 'RESUME_SESSION' }
   | { type: 'GET_SETTINGS' }
   | { type: 'SET_ENABLED'; enabled: boolean }
-  | { type: 'UPDATE_SETTINGS'; settings: ExtensionSettings }
+  | { type: 'UPDATE_SETTINGS'; settings: Partial<ExtensionSettings>; trackingRevision: string }
   | { type: 'BLOCK_CHANNEL'; channel: BlockedChannel }
   | { type: 'UNBLOCK_CHANNEL'; channelId: string }
   | { type: 'WHITELIST_CHANNEL'; channel: WhitelistedChannel }
@@ -716,6 +727,7 @@ export const STORAGE_KEYS = {
   DIFFICULTY_VOTE_STATE_V2: 'jp343_difficulty_vote_state_v2',
   INSTALL_ID: 'jp343_install_id',
   DIFFICULTY_CONTRIB_QUEUE: 'jp343_difficulty_contrib_queue',
+  SETTINGS_QUEUE: 'jp343_settings_queue',
   SETTINGS_PULL_ATTEMPT: 'jp343_settings_pull_attempt',
   CUSTOM_SITES: 'jp343_extension_custom_sites',
   SERVER_CACHE_EPOCH: 'jp343_server_cache_epoch',

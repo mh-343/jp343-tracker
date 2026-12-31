@@ -1,5 +1,6 @@
 import type { CachedServerSession } from '../types';
 import { STORAGE_KEYS } from '../types';
+import { canonicalServerEntryId } from './background/server-delete';
 import { withStorageLock } from './storage-lock';
 import { postJsonWithRetry, coalesceRefresh, type RefreshState } from './server-fetch';
 import { applyLocalRenamesToSessions } from './background/custom-site-names';
@@ -11,6 +12,7 @@ import {
   buildOwnedCache,
   captureServerRequestContext,
   isContextStillCurrent,
+  isCredentialStillCurrent,
   requestCredentialsMode
 } from './server-cache';
 
@@ -23,7 +25,7 @@ export function fetchAndCacheServerSessions(force = false): Promise<void> {
   return coalesceRefresh(refreshState, REFRESH_THROTTLE_MS, force, runSessionsFetch);
 }
 
-async function runSessionsFetch(): Promise<void> {
+async function readSessions(retries?: number) {
   await awaitServerCacheStartup();
   const context = await captureServerRequestContext();
   if (!context) return;
@@ -37,10 +39,16 @@ async function runSessionsFetch(): Promise<void> {
 
   const requestedAt = Date.now();
   const result = await postJsonWithRetry(context.ajaxUrl, params, 'get_recent_sessions', {
-    credentials: requestCredentialsMode(context)
+    credentials: requestCredentialsMode(context),
+    retries
   });
   const rawSessions = result?.data?.sessions;
-  if (!result?.success || !Array.isArray(rawSessions)) return;
+  if (result?.success !== true || !Array.isArray(rawSessions)) return;
+  const owner = result.data?.owner_user_id;
+  if (owner !== undefined && owner !== context.ownerUserId) return;
+  if (context.credentialKind === 'nonce' && owner === undefined) return;
+  const confirmedEmpty = owner === context.ownerUserId && result.data?.empty_confirmed === true
+    && result.data.total_seconds === 0 && rawSessions.length === 0;
   const appliedLimit = appliedServerLimit(result.data?.limit);
 
   const mapped: CachedServerSession[] = (rawSessions as Record<string, unknown>[]).map(s => ({
@@ -58,6 +66,22 @@ async function runSessionsFetch(): Promise<void> {
     passiveShare: serverPassiveShare(s),
   }));
 
+  return { mapped, context, requestedAt, appliedLimit, confirmedEmpty };
+}
+
+export async function readServerEntryIds(): Promise<Set<string> | undefined> {
+  const snapshot = await readSessions(0);
+  if (!snapshot) return undefined;
+  const { mapped, context, requestedAt, appliedLimit, confirmedEmpty } = snapshot;
+  await reconcileDeletedServerEntries(requestedAt, appliedLimit, context, mapped, confirmedEmpty);
+  if (!await isContextStillCurrent(context) || !await isCredentialStillCurrent(context)) return undefined;
+  return new Set(mapped.map(s => canonicalServerEntryId(s.id)).filter((id): id is string => id !== null));
+}
+
+async function runSessionsFetch(): Promise<void> {
+  const snapshot = await readSessions();
+  if (!snapshot) return;
+  const { mapped, context, requestedAt, appliedLimit, confirmedEmpty } = snapshot;
   const wrote = await withStorageLock(async () => {
     const sessions = await applyLocalRenamesToSessions(mapped);
     if (!await isContextStillCurrent(context)) return false;
@@ -65,7 +89,7 @@ async function runSessionsFetch(): Promise<void> {
     await browser.storage.local.set({ [STORAGE_KEYS.CACHED_SERVER_SESSIONS]: envelope });
     return true;
   });
-  if (wrote) await reconcileDeletedServerEntries(requestedAt, appliedLimit, context);
+  if (wrote) await reconcileDeletedServerEntries(requestedAt, appliedLimit, context, mapped, confirmedEmpty);
 }
 
 // servers without a limit field still cap at 20

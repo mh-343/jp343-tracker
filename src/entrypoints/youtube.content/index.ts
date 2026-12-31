@@ -48,7 +48,6 @@ export default defineContentScript({
     let originalTitleVideoId: string | null = null;
     let originalTitleRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let originalTitleResponsePending = false;
-    let useOriginalTitles = false;
     let trackJapaneseOnly = false;
     let whitelistedChannels: WhitelistedChannel[] = [];
     let blockedChannels: BlockedChannel[] = [];
@@ -213,14 +212,6 @@ export default defineContentScript({
 
     sendDiagnostic('content_script_loaded');
 
-    function onOriginalTitleSettingChanged(): void {
-      if (!originalTitle) return;
-      const state = getCurrentVideoState();
-      if (state && state.isPlaying && !state.isAd) {
-        sendMessage('VIDEO_STATE_UPDATE', { state });
-      }
-    }
-
     function getVideoDurationSec(): number | null {
       const duration = findVideoElement()?.duration;
       return typeof duration === 'number' && Number.isFinite(duration) && duration > 0
@@ -232,12 +223,9 @@ export default defineContentScript({
 
     browser.runtime.sendMessage({ type: 'GET_SETTINGS' }).then((response) => {
       if (response?.success && response.data?.settings) {
-        const prev = useOriginalTitles;
-        useOriginalTitles = response.data.settings.useOriginalTitles ?? false;
         trackJapaneseOnly = response.data.settings.trackJapaneseOnly ?? true;
         whitelistedChannels = response.data.settings.whitelistedChannels ?? [];
         blockedChannels = response.data.settings.blockedChannels ?? [];
-        if (useOriginalTitles !== prev) onOriginalTitleSettingChanged();
         applyDifficultySettings(
           response.data.settings.showDifficultyLevels ?? true,
           response.data.settings.difficultyLocalOnly ?? false,
@@ -249,8 +237,6 @@ export default defineContentScript({
     browser.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
       if (changes[STORAGE_KEYS.SETTINGS]?.newValue) {
-        const prev = useOriginalTitles;
-        useOriginalTitles = changes[STORAGE_KEYS.SETTINGS].newValue.useOriginalTitles ?? false;
         trackJapaneseOnly = changes[STORAGE_KEYS.SETTINGS].newValue.trackJapaneseOnly ?? true;
         const allowedBefore = JSON.stringify(whitelistedChannels);
         whitelistedChannels = changes[STORAGE_KEYS.SETTINGS].newValue.whitelistedChannels ?? [];
@@ -258,7 +244,6 @@ export default defineContentScript({
         if (playGate === 'waiting' && JSON.stringify(whitelistedChannels) !== allowedBefore) dropHeldTime();
         blockedChannels = changes[STORAGE_KEYS.SETTINGS].newValue.blockedChannels ?? [];
         const settingsValue = changes[STORAGE_KEYS.SETTINGS].newValue as ExtensionSettings;
-        if (useOriginalTitles !== prev) onOriginalTitleSettingChanged();
         applyDifficultySettings(
           settingsValue.showDifficultyLevels ?? true,
           settingsValue.difficultyLocalOnly ?? false,
@@ -551,7 +536,7 @@ export default defineContentScript({
         isPlaying: !video.paused && !video.ended,
         currentTime: video.currentTime,
         duration: video.duration || 0,
-        title: (useOriginalTitles && originalTitleVideoId === videoId && originalTitle) || getVideoTitle(),
+        title: (originalTitleVideoId === videoId && originalTitle) || getVideoTitle(),
         url: canonicalWatchUrl(window.location.href),
         platform: 'youtube',
         isAd: isAdPlaying(),

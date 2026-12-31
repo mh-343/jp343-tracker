@@ -1,11 +1,12 @@
+import { updateSettings } from './settings-helpers';
 import type { ExtensionStats } from '../../types';
-import { DAILY_GOAL_MAX_MINUTES, DAILY_GOAL_MIN_MINUTES, STORAGE_KEYS } from '../../types';
+import { DAILY_GOAL_MAX_MINUTES, DAILY_GOAL_MIN_MINUTES } from '../../types';
 import { computeAttentionShare } from '../../lib/attention';
 import { formatStatDuration, getLocalDateString, getLogicalNow, getWeekDates } from '../../lib/format-utils';
 import { stableUserId } from '../../lib/auth-helpers';
 import { loadUserState, readOwnedServerStats, readServerCacheEpoch } from '../../lib/server-cache';
 import type { ServerStatsResponse } from './api';
-import { mergeFirstSessions, renderTargetStartChart, setDayStartHourForTargetStart } from './target-start';
+import { mergeFirstSessions, renderTargetStartChart } from './target-start';
 import { renderStretchGoals } from './stretch-goals';
 
 let _localDailyMinutes: Record<string, number> = {};
@@ -13,7 +14,6 @@ let _localHourlyMinutes: Record<string, number> = {};
 let _localFirstSessions: Record<string, string> = {};
 let _goalMinutes = 60;
 let _dayStartHour = 0;
-let _dayStartHourSynced = false;
 
 export function setLocalDailyMinutes(dm: Record<string, number>): void {
   _localDailyMinutes = dm;
@@ -171,11 +171,7 @@ export function setupGoalEditor(initialGoalMinutes: number): void {
       return;
     }
 
-    const current = (await browser.storage.local.get(STORAGE_KEYS.SETTINGS))[STORAGE_KEYS.SETTINGS] || {};
-    await browser.runtime.sendMessage({
-      type: 'UPDATE_SETTINGS',
-      settings: { ...current, dailyGoalMinutes: newGoal }
-    });
+    await updateSettings({ dailyGoalMinutes: newGoal });
 
     _goalMinutes = newGoal;
     renderGoalBar(_localDailyMinutes[getLocalDateString(new Date(), _dayStartHour)] || 0, newGoal, _stretchEnabled);
@@ -692,7 +688,7 @@ function applyDerivedStats(dailyMinutes: Record<string, number>): void {
   }
 }
 
-export function applyServerStats(serverData: ServerStatsResponse, fromCache = false): void {
+export function applyServerStats(serverData: ServerStatsResponse): void {
   if (serverData.total_seconds !== undefined) {
     renderHeroTime(serverData.total_seconds / 60);
   }
@@ -715,21 +711,6 @@ export function applyServerStats(serverData: ServerStatsResponse, fromCache = fa
     );
   }
   setText('statWeekAttention', serverShare !== null ? `${serverShare}% active` : '');
-  if (!fromCache && !_dayStartHourSynced && serverData.day_boundary_hour !== undefined) {
-    _dayStartHourSynced = true;
-    const serverHour = Math.max(0, Math.min(6, serverData.day_boundary_hour));
-    if (serverHour !== _dayStartHour) {
-      _dayStartHour = serverHour;
-      setDayStartHourForTargetStart(serverHour);
-      browser.storage.local.get(STORAGE_KEYS.SETTINGS).then(result => {
-        const current = { ...result[STORAGE_KEYS.SETTINGS] };
-        if ((current.dayStartHour || 0) !== serverHour) {
-          current.dayStartHour = serverHour;
-          browser.storage.local.set({ [STORAGE_KEYS.SETTINGS]: current });
-        }
-      }).catch(() => {});
-    }
-  }
   if (serverData.today_seconds !== undefined) {
     const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const tzMatch = !serverData.timezone || serverData.timezone === browserTz;
@@ -795,10 +776,6 @@ export function currentDashboardScope(): DashboardScope {
   return { owner: dashboardOwnerUserId, generation: dashboardGeneration, epoch: dashboardEpoch };
 }
 
-export function resetAccountScopedState(): void {
-  _dayStartHourSynced = false;
-}
-
 export async function refreshDashboardScope(): Promise<{ scope: DashboardScope; changed: boolean }> {
   const owner = stableUserId(await loadUserState());
   const epoch = await readServerCacheEpoch();
@@ -828,7 +805,7 @@ export async function applyCachedServerStats(): Promise<void> {
   const cached = await readCachedServerStats();
   if (!cached) return;
   if (!await isScopeStillCurrent(scope)) return;
-  applyServerStats(cached, true);
+  applyServerStats(cached);
 }
 
 export function renderHourlyBars(hourlyMinutes: Record<string, number>): void {

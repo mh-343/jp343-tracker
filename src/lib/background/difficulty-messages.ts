@@ -8,6 +8,7 @@ import { withStorageLock } from '../storage-lock';
 import { resolveAjaxUrl } from '../auth-helpers';
 import { queueDifficultyContrib } from './difficulty-contrib';
 import { wireChannelName } from '../entry-payload';
+import { retryDelay } from '../sync-policy';
 
 const HOTSET_URL = 'https://jp343.com/wp-json/jp343/v1/difficulty/hotset';
 const VIDEOSET_URL = 'https://jp343.com/wp-json/jp343/v1/difficulty/videoset';
@@ -370,7 +371,7 @@ export async function handleGetVoteState(
 }
 
 const WATCH_MORE_CODE = 'E108';
-const MAX_VOTE_RETRY_ATTEMPTS = 5;
+const VOTE_RETRY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 interface VotePayload {
   channelId: string | null;
@@ -387,6 +388,7 @@ interface QueuedVote extends VotePayload {
   channelId: string;
   attempts: number;
   queuedAt: string;
+  nextAttemptAt?: number;
 }
 
 async function loadQueuedVotes(): Promise<QueuedVote[]> {
@@ -404,6 +406,16 @@ async function queueVoteForRetry(vote: VotePayload): Promise<void> {
     const kept = votes.filter(v => !(v.channelId === channelId && v.videoId === vote.videoId));
     kept.push({ ...vote, channelId, attempts: 0, queuedAt: new Date().toISOString() });
     await browser.storage.local.set({ [STORAGE_KEYS.PENDING_VOTES]: kept });
+  });
+}
+
+async function dropQueuedVote(vote: VotePayload): Promise<void> {
+  const scope = trackingScope();
+  await withStorageLock(async () => {
+    if (scope !== trackingScope()) return;
+    const votes = await loadQueuedVotes();
+    const kept = votes.filter(v => !(v.channelId === vote.channelId && v.videoId === vote.videoId));
+    if (kept.length < votes.length) await browser.storage.local.set({ [STORAGE_KEYS.PENDING_VOTES]: kept });
   });
 }
 
@@ -468,6 +480,7 @@ export async function handleSubmitDifficultyVote(message: VotePayload): Promise<
   if (scope !== trackingScope()) return { success: false, code: 'auth_required' };
   if (result.ok) {
     await cacheOwnVote(message);
+    await dropQueuedVote(message);
     return { success: true, votesForChannel: result.votesForChannel };
   }
   // channel has no synced session yet: keep the vote, resubmit after sync
@@ -483,7 +496,8 @@ export async function retryQueuedVotes(channelIds?: Array<string | null | undefi
   const queued = await loadQueuedVotes();
   if (queued.length === 0) return;
   const ids = channelIds ? new Set(channelIds.filter((id): id is string => !!id)) : null;
-  const targets = ids ? queued.filter(v => ids.has(v.channelId)) : queued;
+  const now = Date.now();
+  const targets = queued.filter(v => (ids ? ids.has(v.channelId) : (v.nextAttemptAt ?? 0) <= now));
   if (targets.length === 0) return;
   const user = await loadUserState();
   if (!user?.extApiToken) return;
@@ -497,7 +511,7 @@ export async function retryQueuedVotes(channelIds?: Array<string | null | undefi
     if (result.ok) {
       await cacheOwnVote(vote);
       done.add(keyOf(vote));
-    } else if (vote.attempts + 1 >= MAX_VOTE_RETRY_ATTEMPTS) {
+    } else if (result.code !== 'network' && now - Date.parse(vote.queuedAt) > VOTE_RETRY_MAX_AGE_MS) {
       done.add(keyOf(vote));
     } else {
       bump.add(keyOf(vote));
@@ -508,7 +522,9 @@ export async function retryQueuedVotes(channelIds?: Array<string | null | undefi
     const current = await loadQueuedVotes();
     const updated = current
       .filter(v => !done.has(keyOf(v)))
-      .map(v => (bump.has(keyOf(v)) ? { ...v, attempts: v.attempts + 1 } : v));
+      .map(v => (bump.has(keyOf(v))
+        ? { ...v, attempts: v.attempts + 1, nextAttemptAt: Date.now() + retryDelay(v.attempts + 1) }
+        : v));
     await browser.storage.local.set({ [STORAGE_KEYS.PENDING_VOTES]: updated });
   });
 }

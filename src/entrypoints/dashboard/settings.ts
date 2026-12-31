@@ -240,8 +240,8 @@ function buildTrackingPanel(container: HTMLElement, settings: ExtensionSettings)
   ));
 
   section.appendChild(createToggleRow(
-    'Use original YouTube titles',
-    'Show untranslated titles instead of auto-translated ones',
+    'Show original titles on YouTube',
+    'Your sessions use the original title either way.',
     settings.useOriginalTitles ?? false,
     async (val) => { await updateSettings({ useOriginalTitles: val }); }
   ));

@@ -5,9 +5,11 @@ const btnCreateAccount = document.getElementById('btnCreateAccount') as HTMLElem
 const btnMaybeLater = document.getElementById('btnMaybeLater') as HTMLElement;
 
 async function init(): Promise<void> {
+  let revision: string | undefined;
   try {
     const response = await browser.runtime.sendMessage({ type: 'GET_SETTINGS' });
     if (response.success && response.data?.settings) {
+      revision = response.data.trackingRevision;
       const settings = response.data.settings as ExtensionSettings;
       trackJpCheckbox.checked = settings.trackJapaneseOnly ?? true;
     }
@@ -15,12 +17,9 @@ async function init(): Promise<void> {
 
   trackJpCheckbox.addEventListener('change', async () => {
     try {
-      const res = await browser.runtime.sendMessage({ type: 'GET_SETTINGS' });
-      if (res.success && res.data?.settings) {
-        const s = res.data.settings as ExtensionSettings;
-        s.trackJapaneseOnly = trackJpCheckbox.checked;
-        await browser.runtime.sendMessage({ type: 'UPDATE_SETTINGS', settings: s });
-      }
+      await browser.runtime.sendMessage({
+        type: 'UPDATE_SETTINGS', settings: { trackJapaneseOnly: trackJpCheckbox.checked }, trackingRevision: revision
+      });
     } catch { /* SW not ready */ }
   });
 

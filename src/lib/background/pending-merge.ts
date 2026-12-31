@@ -47,13 +47,21 @@ function mergeReadingState(target: PendingEntry, entry: PendingEntry): void {
   if (entry.volumeTitle) target.volumeTitle = entry.volumeTitle;
 }
 
+export function wasSentBefore(entry: PendingEntry): boolean {
+  return entry.synced || !!entry.syncedAt || !!entry.syncState?.everSent || entry.syncAttempts > 0 || entry.serverEntryId != null || !!entry.mergeResync;
+}
+
+export function neverConfirmed(entry: PendingEntry): boolean {
+  return !entry.synced && !entry.syncedAt && entry.serverEntryId == null;
+}
+
 export function applyMergeUpdate(mergeTarget: PendingEntry, entry: PendingEntry): void {
-  const wasSent = mergeTarget.synced || mergeTarget.syncState?.everSent || mergeTarget.syncAttempts > 0 || mergeTarget.serverEntryId != null;
+  const wasSent = wasSentBefore(mergeTarget);
   const source = readerForPlatform(entry.platform);
   if (source && entry.project && !source.fallbackNameRe.test(entry.project)) {
     mergeTarget.project = entry.project;
   }
-  mergeTarget.mergedSessionIds = [...(mergeTarget.mergedSessionIds ?? []), entry.id];
+  mergeTarget.mergedSessionIds = [...(mergeTarget.mergedSessionIds ?? []), ...(entry.mergedSessionIds ?? []), entry.id];
   mergeTarget.duration_min += entry.duration_min;
   if (hasAttentionCounters(entry)) {
     mergeTarget.attnFocusSec = (mergeTarget.attnFocusSec ?? 0) + (entry.attnFocusSec ?? 0);

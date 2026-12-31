@@ -40,7 +40,7 @@ export async function importPendingBackup(entries: PendingEntry[], stats: Extens
   )) throw new Error('Invalid backup sessions');
   assertFiniteImportedStats(stats);
   return withStorageLock(async () => {
-    const data = await browser.storage.local.get([STORAGE_KEYS.TRACKING_LEGACY, STORAGE_KEYS.TRACKING_ARCHIVE, STORAGE_KEYS.PENDING, STORAGE_KEYS.SETTINGS, STORAGE_KEYS.STATS]);
+    const data = await browser.storage.local.get([STORAGE_KEYS.TRACKING_LEGACY, STORAGE_KEYS.TRACKING_ARCHIVE, STORAGE_KEYS.PENDING, STORAGE_KEYS.SETTINGS, STORAGE_KEYS.SETTINGS_QUEUE, STORAGE_KEYS.STATS]);
     const legacy = data[STORAGE_KEYS.TRACKING_LEGACY] as LegacyData;
     const owner = trackingScope().owner;
     const existing = data[STORAGE_KEYS.STATS] as ExtensionStats | undefined;
@@ -89,6 +89,7 @@ export async function importPendingBackup(entries: PendingEntry[], stats: Extens
       const current = { ...DEFAULT_SETTINGS, ...data[STORAGE_KEYS.SETTINGS] as ExtensionSettings };
       const restored: Record<string, unknown> = { ...current };
       const preserve = new Set([
+        ...Object.keys(data[STORAGE_KEYS.SETTINGS_QUEUE] ?? {}),
         'blockedChannels', 'whitelistedChannels', 'diagnosticsEnabled', 'difficultyContribEnabled',
         'difficultyVotingEnabled', 'difficultyLocalOnly', 'showDifficultyLevels'
       ]);

@@ -1,3 +1,4 @@
+import { pageRevision } from '../../lib/tracking-page';
 import type { ExtensionSettings } from '../../types';
 import { STORAGE_KEYS, DEFAULT_SETTINGS } from '../../types';
 
@@ -15,9 +16,10 @@ export async function getFreshSettings(): Promise<ExtensionSettings> {
 }
 
 export async function updateSettings(patch: Partial<ExtensionSettings>): Promise<void> {
-  const current = await getSettings();
-  const updated = { ...current, ...patch };
-  await browser.runtime.sendMessage({ type: 'UPDATE_SETTINGS', settings: updated });
+  const response = await browser.runtime.sendMessage({
+    type: 'UPDATE_SETTINGS', settings: patch, trackingRevision: pageRevision()
+  });
+  if (!response?.success) throw new Error(response?.error ?? 'Settings could not be saved');
 }
 
 export function createToggleRow(

@@ -1,3 +1,4 @@
+import { trackingScope } from './tracking-store';
 import type { ExtensionMessage, ExtensionSettings } from '../../types';
 import { STORAGE_KEYS } from '../../types';
 import { clearReloginHint, commitAuthState, type AuthCommitResult } from './auth-recovery';
@@ -80,25 +81,24 @@ export async function handleSettingsMessage(
     case 'GET_SETTINGS': {
       await context.ensureFreshSettings();
       const settings = await context.loadSettings();
-      return { success: true, data: { settings } };
+      return { success: true, data: { settings, trackingRevision: trackingScope().revision } };
     }
 
     case 'UPDATE_SETTINGS': {
       if ('settings' in message && message.settings) {
-        const prev = await context.loadSettings();
-        const newSettings = message.settings as ExtensionSettings;
-        delete (newSettings as Record<string, unknown>).blockedChannels;
-        delete (newSettings as Record<string, unknown>).whitelistedChannels;
-        newSettings.attentionPreference = prev.attentionPreference;
-        newSettings.attentionVisibleActive = prev.attentionVisibleActive;
-        newSettings.attentionVisibleActiveMigrated = prev.attentionVisibleActiveMigrated;
-        await context.saveSettings(newSettings);
+        const patch: Partial<ExtensionSettings> = { ...message.settings };
+        delete patch.blockedChannels;
+        delete patch.whitelistedChannels;
+        delete patch.attentionPreference;
+        delete patch.attentionVisibleActive;
+        delete patch.attentionVisibleActiveMigrated;
+        if (!message.trackingRevision) return { success: false, error: 'Reopen this page' };
+        const newSettings = await context.saveSettings(patch, message.trackingRevision);
         const running = tracker.getCurrentSession();
         if (running && isPlatformDisabled(newSettings, running.platform)) {
           await finalizeActiveSession(context, 'platform disable');
         }
         if (newSettings.diagnosticsEnabled === false) await acknowledgeSyncCounts({});
-        context.syncSettingsToServer(newSettings).catch(() => {});
 
         return { success: true };
       }
@@ -107,9 +107,7 @@ export async function handleSettingsMessage(
 
     case 'SET_ENABLED': {
       if ('enabled' in message) {
-        const settings = await context.loadSettings();
-        settings.enabled = message.enabled;
-        await context.saveSettings(settings);
+        await context.saveSettings({ enabled: message.enabled });
 
         if (!message.enabled) {
           await finalizeActiveSession(context, 'disable');

@@ -2,8 +2,7 @@ import type { CachedServerSession, ExtensionSettings, ExtensionStats, PendingEnt
 import { STORAGE_KEYS } from '../../types';
 import { withStorageLock } from '../storage-lock';
 import { readSyncPending } from './sync-queue';
-import { stableUserId } from '../auth-helpers';
-import { isContextStillCurrent, loadUserState, readOwnedServerSessions, type ServerRequestContext } from '../server-cache';
+import { isContextStillCurrent, isCredentialStillCurrent, type ServerRequestContext } from '../server-cache';
 import { canonicalServerEntryId } from './server-delete';
 import { applyStatsSubtraction, loadStats } from './stats-managers';
 import { withStatsUpdate } from './stats-snapshot';
@@ -30,29 +29,25 @@ export function initServerSessionReconcile(next: ServerSessionReconcileDeps): vo
   deps = next;
 }
 
-// A synced entry missing from the fetched session cache was
-// deleted on the website. The cache holds only the newest
-// `requestLimit` rows by logged_at, so treat a miss as a
-// delete only when conclusive: cache non-empty, entry not
-// below the fetched window (bounded when limit-capped), and
-// synced before the request (would be in the snapshot).
 export function selectServerDeletedEntries(
   pending: PendingEntry[],
   sessions: CachedServerSession[],
   requestedAt: number,
-  requestLimit: number
+  requestLimit: number,
+  confirmedEmpty = false
 ): PendingEntry[] {
-  if (sessions.length === 0) return [];
+  if (!sessions.length && !confirmedEmpty) return [];
 
   const presentIds = new Set<string>();
   const times: number[] = [];
   for (const session of sessions) {
     const id = canonicalServerEntryId(session.id);
-    if (id !== null) presentIds.add(id);
+    if (id === null || presentIds.has(id)) return [];
+    presentIds.add(id);
     const time = parseServerTime(session.date);
-    if (Number.isFinite(time)) times.push(time);
+    if (!Number.isFinite(time)) return [];
+    times.push(time);
   }
-  if (times.length === 0) return [];
 
   const windowMin = sessions.length >= requestLimit ? Math.min(...times) : Number.NEGATIVE_INFINITY;
 
@@ -75,23 +70,21 @@ export function selectServerDeletedEntries(
 export async function reconcileDeletedServerEntries(
   requestedAt: number,
   requestLimit: number,
-  context: ServerRequestContext
+  context: ServerRequestContext,
+  sessions: CachedServerSession[],
+  confirmedEmpty: boolean
 ): Promise<void> {
   await withStorageLock(async () => {
     try {
-      // a delete in between shrinks the cache
-      if (!await isContextStillCurrent(context)) return;
-      const owner = stableUserId(await loadUserState());
-      if (owner === null) return;
-      const envelope = await readOwnedServerSessions(owner);
-      if (!envelope || envelope.value.length === 0) return;
-
+      if (!await isContextStillCurrent(context) || !await isCredentialStillCurrent(context)) return;
+      const owner = context.ownerUserId;
       const pending = await readSyncPending();
       const deleted = selectServerDeletedEntries(
         pending.filter(e => e.trackingOwner === `account:${owner}`),
-        envelope.value,
+        sessions,
         requestedAt,
-        requestLimit
+        requestLimit,
+        confirmedEmpty
       );
       if (deleted.length === 0) return;
 

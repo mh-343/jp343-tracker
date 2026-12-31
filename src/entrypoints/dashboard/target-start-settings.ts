@@ -1,15 +1,8 @@
+import { updateSettings } from './settings-helpers';
 import type { ExtensionSettings } from '../../types';
 import { DEFAULT_SETTINGS } from '../../types';
 
 const DAY_LABELS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-
-async function updateSettings(patch: Partial<ExtensionSettings>): Promise<void> {
-  const response = await browser.runtime.sendMessage({ type: 'GET_SETTINGS' });
-  const current = (response.success && response.data?.settings)
-    ? response.data.settings as ExtensionSettings
-    : { ...DEFAULT_SETTINGS };
-  await browser.runtime.sendMessage({ type: 'UPDATE_SETTINGS', settings: { ...current, ...patch } });
-}
 
 export function buildTargetStartSection(container: HTMLElement, settings: ExtensionSettings): void {
   const section = document.createElement('div');

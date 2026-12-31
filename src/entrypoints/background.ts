@@ -1,3 +1,5 @@
+import { markChanges, readSettingsQueue } from '../lib/background/settings-queue';
+import type { SettingsQueue } from '../types';
 import { setSkippedMusic } from '../lib/background/skipped-music';
 import { bindTrackingTransition } from '../lib/background/auth-recovery';
 import { initializeTracking, planTrackingChange, trackingScope, pruneTrackingCache, withTrackingOperation } from '../lib/background/tracking-store';
@@ -7,7 +9,7 @@ import { syncDiagnosticsAllowed as isDiagnosticsAllowed, acknowledgeSyncCounts }
 import { maybeFireStreakRiskNotification } from '../lib/background/streak-notification';
 import { withStorageLock } from '../lib/storage-lock';
 import { withStatsUpdate } from '../lib/background/stats-snapshot';
-import { resolveAjaxUrl, stableUserId } from '../lib/auth-helpers';
+import { stableUserId } from '../lib/auth-helpers';
 import {
   initSettingsSyncCallbacks,
   syncSettingsToServer,
@@ -30,7 +32,7 @@ import { syncAnki } from '../lib/background/anki-sync';
 import { initContextMenu } from '../lib/background/context-menu';
 import { fetchAndCacheServerSessions } from '../lib/server-sessions';
 import { fetchAndCacheServerStats, initServerStatsCache } from '../lib/server-stats-cache';
-import { setServerCacheStartupBarrier } from '../lib/server-cache';
+import { captureServerRequestContext, isCredentialStillCurrent, isContextStillCurrent, setServerCacheStartupBarrier } from '../lib/server-cache';
 import { initServerDelete, reconcileConfirmedDeletes } from '../lib/background/server-delete';
 import { initServerSessionReconcile } from '../lib/background/server-session-reconcile';
 import { flushCustomSiteRenames } from '../lib/background/custom-site-names';
@@ -369,19 +371,29 @@ export default defineBackground(() => {
     }
   }
 
-  async function saveSettings(settings: ExtensionSettings): Promise<void> {
-    await withStorageLock(async () => {
-      const current = (await browser.storage.local.get(STORAGE_KEYS.SETTINGS))[STORAGE_KEYS.SETTINGS];
-      if (current) {
-        settings.blockedChannels = current.blockedChannels ?? [];
-        settings.whitelistedChannels = current.whitelistedChannels ?? [];
-      }
-      cachedSettings = { ...settings };
-      try {
-        await browser.storage.local.set({ [STORAGE_KEYS.SETTINGS]: settings });
-      } catch (error) {
-        log('[JP343] Failed to save settings:', error);
-      }
+  async function saveSettingsLocked(settings: ExtensionSettings, queue: SettingsQueue): Promise<void> {
+    await browser.storage.local.set({ [STORAGE_KEYS.SETTINGS]: settings, [STORAGE_KEYS.SETTINGS_QUEUE]: queue });
+    cachedSettings = { ...settings };
+  }
+
+  async function latestSettings(): Promise<ExtensionSettings> {
+    const defaults = await loadSettings();
+    const stored = await browser.storage.local.get(STORAGE_KEYS.SETTINGS);
+    return { ...DEFAULT_SETTINGS, ...defaults, ...stored[STORAGE_KEYS.SETTINGS] as ExtensionSettings };
+  }
+
+  async function saveSettings(patch: Partial<ExtensionSettings>, revision?: string): Promise<ExtensionSettings> {
+    return withStorageLock(async () => {
+      const scope = trackingScope();
+      if (revision !== undefined && scope.revision !== revision) throw new Error('Account changed');
+      const current = await latestSettings();
+      const queue = await readSettingsQueue();
+      const guest = scope.owner.startsWith('anonymous:');
+      const changed = markChanges(queue, current, patch, guest);
+      const settings = { ...current, ...patch };
+      await saveSettingsLocked(settings, queue);
+      if (changed && !guest) void syncSettingsToServer().catch(() => {});
+      return settings;
     });
   }
 
@@ -394,7 +406,7 @@ export default defineBackground(() => {
     await clearReloginHint();
   }
 
-  initSettingsSyncCallbacks({ log, loadSettings, saveSettings, pullChannelsFromServer, onAuthFailure, onAuthSuccess });
+  initSettingsSyncCallbacks({ log, loadSettings: latestSettings, saveSettings: saveSettingsLocked, pullChannelsFromServer, onAuthFailure, onAuthSuccess });
   initStatsCallbacks({ log, loadSettings });
   initServerSessionReconcile({ log, loadSettings });
   initServerStatsCache({ onAuthFailure, onAuthSuccess });
@@ -580,7 +592,6 @@ export default defineBackground(() => {
     loadSettings,
     saveSettings,
     ensureFreshSettings,
-    syncSettingsToServer,
     applyChannelOp: applyChannelOpSync,
     savePendingEntry,
     saveSessionState,
@@ -742,35 +753,37 @@ export default defineBackground(() => {
       return;
     }
 
+    const context = await captureServerRequestContext();
+    if (context?.credentialKind !== 'token') return;
     let serverHasMigration = false;
     try {
       serverHasMigration = await pullAndMergeSettingsFromServer();
     } catch { return; }
     if (!serverHasMigration) return;
 
-    const userState: JP343UserState | null = (
-      await browser.storage.local.get(STORAGE_KEYS.USER)
-    )[STORAGE_KEYS.USER] ?? null;
-    if (!userState?.isLoggedIn || !userState?.extApiToken) return;
+    if (!await isContextStillCurrent(context) || !await isCredentialStillCurrent(context)) return;
 
     if (settings.backgroundEnabledHub === true) {
-      const ajaxUrl = resolveAjaxUrl(userState);
       try {
-        await fetch(ajaxUrl, {
+        const response = await fetch(context.ajaxUrl, {
+          credentials: 'omit',
           method: 'POST',
           body: new URLSearchParams({
             action: 'jp343_extension_push_settings',
-            ext_api_token: userState.extApiToken,
+            ext_api_token: context.credential,
             hub_background_enabled: '1',
           }),
         });
+        if (!response.ok || (await response.json()).success !== true) return;
       } catch { return; }
     }
 
-    const cleaned = { ...settings };
-    delete (cleaned as Record<string, unknown>).backgroundEnabledHub;
-    await browser.storage.local.set({ [STORAGE_KEYS.SETTINGS]: cleaned });
-    await browser.storage.local.set({ [STORAGE_KEYS.MIGRATED_HUB_BG]: true });
+    await withStorageLock(async () => {
+      if (!await isContextStillCurrent(context) || !await isCredentialStillCurrent(context)) return;
+      const cleaned = await latestSettings();
+      delete (cleaned as ExtensionSettings & { backgroundEnabledHub?: boolean }).backgroundEnabledHub;
+      await browser.storage.local.set({ [STORAGE_KEYS.SETTINGS]: cleaned, [STORAGE_KEYS.MIGRATED_HUB_BG]: true });
+    });
     log('[JP343] Hub BG flag migrated to server');
   })().catch(() => {});
 

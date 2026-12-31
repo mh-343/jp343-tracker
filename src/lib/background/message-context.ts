@@ -17,9 +17,8 @@ export interface SkippedChannelInfo {
 export interface BackgroundMessageContext {
   log: (...args: unknown[]) => void;
   loadSettings: () => Promise<ExtensionSettings>;
-  saveSettings: (settings: ExtensionSettings) => Promise<void>;
+  saveSettings: (patch: Partial<ExtensionSettings>, revision?: string) => Promise<ExtensionSettings>;
   ensureFreshSettings: () => Promise<void>;
-  syncSettingsToServer: (settings: ExtensionSettings) => Promise<void>;
   applyChannelOp: (op: Omit<ChannelOp, 'opId' | 'timestamp'>) => Promise<void>;
   savePendingEntry: (entry: PendingEntry, bypassMusicSkip?: boolean) => Promise<SavePendingResult>;
   saveSessionState: (session: TrackingSession | null) => Promise<void>;

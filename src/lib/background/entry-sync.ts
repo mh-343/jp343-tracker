@@ -5,8 +5,10 @@ import { asRecord, classifySyncResult, protocolFailure, retryAfterTime, syncErro
 import type { SyncOutcome } from '../sync-policy';
 import { captureServerRequestContext, isCredentialStillCurrent, isContextStillCurrent, loadUserState, type ServerRequestContext } from '../server-cache';
 import type { AuthRecoveryResult } from './auth-recovery';
-import { applySyncOutcomes, markBatchUnavailable, prepareSyncQueue, reserveSyncAttempts, releaseSyncAttempts } from './sync-queue';
+import { applySyncOutcomes, markBatchUnavailable, prepareSyncQueue, readSyncPending, readSyncQueue, reserveSyncAttempts, releaseSyncAttempts } from './sync-queue';
 import type { SyncAttempt } from './sync-queue';
+import { needsServerCheck } from './pending-fold';
+import { readServerEntryIds } from '../server-sessions';
 
 interface EntrySyncDeps {
   recover: (user?: JP343UserState | null) => Promise<AuthRecoveryResult>;
@@ -94,7 +96,10 @@ export function createEntrySync(deps: EntrySyncDeps): () => Promise<DirectSyncRe
     let context = await captureServerRequestContext();
     if (!context || context.credentialKind !== 'token' || trackingScope().revision !== revision) return { ...emptyResult(), noAuth: true };
     deps.onAuthenticated?.();
-    let reserved = await reserveSyncAttempts(context);
+    const queue = await readSyncQueue();
+    const deferred = Math.max(queue.notBefore, queue.serverNotBefore) > Date.now();
+    const serverIds = !deferred && await needsServerCheck(await readSyncPending()) ? await readServerEntryIds() : undefined;
+    let reserved = await reserveSyncAttempts(context, false, serverIds);
     if (!reserved.attempts.length) return { ...emptyResult(), deferredUntil: reserved.deferredUntil };
     const completed = await deps.completedProjects();
     const takeovers = await deps.takeovers();
@@ -158,7 +163,7 @@ export function createEntrySync(deps: EntrySyncDeps): () => Promise<DirectSyncRe
       const received = await request(reserved.attempts, false);
       if (received.response?.unavailable && await isContextStillCurrent(context)) {
         await markBatchUnavailable(reserved.attempts, context);
-        reserved = await reserveSyncAttempts(context, true);
+        reserved = await reserveSyncAttempts(context, true, serverIds);
       } else {
         await commit(reserved.attempts, received);
         return result;

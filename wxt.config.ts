@@ -57,8 +57,8 @@ export default defineConfig({
 
   manifest: ({ manifestVersion }) => ({
     name: 'jp343 Track Your Japanese Immersion',
-    version: '2.19.4',
-    description: 'Track your Japanese immersion automatically. Built-in dashboard with heatmap, streaks and session history.',
+    version: '2.20.0',
+    description: 'Automatically track time spent watching Japanese videos, listening to podcasts and reading books or manga. No account needed.',
 
     browser_specific_settings: {
       gecko: {

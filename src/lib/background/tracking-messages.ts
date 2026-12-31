@@ -165,9 +165,7 @@ async function applyAttentionChoice(
     session.attention = attention;
   }
   await context.saveSessionState(session);
-  const settings = await context.loadSettings();
-  settings.attentionPreference = attention;
-  await context.saveSettings(settings);
+  await context.saveSettings({ attentionPreference: attention });
   return { success: true };
 }
 
@@ -656,9 +654,7 @@ export async function handleTrackingMessage(
       const session = tracker.getCurrentSession();
       if (session) return applyAttentionChoice(session, attention, context);
       // no session: preset for the next one
-      const settings = await context.loadSettings();
-      settings.attentionPreference = attention;
-      await context.saveSettings(settings);
+      await context.saveSettings({ attentionPreference: attention });
       return { success: true };
     }
 

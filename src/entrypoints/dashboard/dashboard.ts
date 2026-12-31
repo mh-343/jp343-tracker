@@ -9,7 +9,7 @@ import { gsmViewEntries, toGsmLocalStore } from '../../lib/gsm/local-mirror';
 import { fetchServerStats, fetchServerSessions, fetchReadingStats } from './api';
 import { setupThemeToggle } from './theme';
 import { setupAuthUI, tryRefreshNonce, isLoggingOut, renderSyncCta, renderTierBadge, renderAuthUI } from './auth';
-import { setLocalDailyMinutes, setLocalHourlyMinutes, setLocalFirstSessions, setLocalAttentionMinutes, setGoalMinutes, setDayStartHour, setAttentionDisplay, renderGoalBar, setupGoalEditor, renderStats, renderHeatmap, renderWeekBars, renderMonthBars, renderHourlyBars, applyServerStats, applyCachedServerStats, refreshDashboardScope, isScopeStillCurrent, resetAccountScopedState } from './stats';
+import { setLocalDailyMinutes, setLocalHourlyMinutes, setLocalFirstSessions, setLocalAttentionMinutes, setGoalMinutes, setDayStartHour, setAttentionDisplay, renderGoalBar, setupGoalEditor, renderStats, renderHeatmap, renderWeekBars, renderMonthBars, renderHourlyBars, applyServerStats, applyCachedServerStats, refreshDashboardScope, isScopeStillCurrent } from './stats';
 import { setTargetStartTimes, setDayStartHourForTargetStart, computeLocalFirstSessions, renderTargetStartFromLocal, renderTargetStartChart } from './target-start';
 import { showSessionsLoading, renderSessions, renderServerSessions, setAttentionVisibleActive, getCachedServerSessions, cacheServerSessions, clearRawCache } from './sessions';
 import { renderRecentlyDeleted } from './recently-deleted';
@@ -90,7 +90,6 @@ async function refresh(): Promise<void> {
     const { scope, changed: scopeChanged } = await refreshDashboardScope();
     if (scopeChanged) {
       clearRawCache();
-      resetAccountScopedState();
       setServerReadingStats(null);
       readingStatsFetched = false;
     }

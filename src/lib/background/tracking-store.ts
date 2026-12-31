@@ -1,8 +1,9 @@
+import { accountPreferences, guestFields, guestSettingsQueue } from './settings-queue';
 import type { GsmState } from '../gsm/state';
 import { gsmViewEntries, toGsmLocalStore } from '../gsm/local-mirror';
 import { gsmImportViewEntries, toGsmImportStore } from '../gsm/import';
 import { DEFAULT_SETTINGS, DEFAULT_STATS, STORAGE_KEYS as K } from '../../types';
-import type { CustomSitesState, ExtensionSettings, ExtensionStats, JP343UserState, PendingEntry, ReaderState, TrackingOwner, TrackingSession } from '../../types';
+import type { CustomSitesState, ExtensionSettings, ExtensionStats, JP343UserState, PendingEntry, ReaderState, SettingsQueue, TrackingOwner, TrackingSession } from '../../types';
 import type { MpchcState } from '../mpchc';
 import { emptyMpchcState } from '../mpchc';
 import { stableUserId } from '../auth-helpers';
@@ -30,7 +31,7 @@ export interface LegacyData {
 }
 
 const keys = [
-  K.PENDING, K.STATS, K.SYNC_QUEUE, K.DELETED_ENTRIES, K.PENDING_VOTES,
+  K.PENDING, K.STATS, K.SYNC_QUEUE, K.SETTINGS_QUEUE, K.DELETED_ENTRIES, K.PENDING_VOTES,
   K.GSM, K.GSM_LOCAL, K.GSM_OUTBOX, K.GSM_IMPORT,
   K.MOKURO, K.TTU, K.DIFFICULTY_LOCAL, K.DIFFICULTY_CONTRIB_QUEUE,
   K.DIFFICULTY_VOTE_STATE_V2, K.ACTIVITY_PREFS, K.STREAK_RISK_NOTIF_DATE
@@ -250,14 +251,15 @@ export async function planTrackingChange(id: number | null, patch: Slot): Promis
   if (!active || (id ? active.owner === `account:${id}` : active.owner.startsWith('anonymous:'))) return () => {};
   const old = active;
   const next = scopeFor(id);
-  const data = await browser.storage.local.get([...keys, K.CUSTOM_SITES, K.TRACKING_ARCHIVE, K.MPCHC, K.SETTINGS, K.TRACKING_LEGACY]);
+  const data = await browser.storage.local.get([...keys, K.CUSTOM_SITES, K.TRACKING_ARCHIVE, K.MPCHC, K.SETTINGS, K.TRACKING_LEGACY, ...accountMarks]);
   const archive = data[K.TRACKING_ARCHIVE] as Archive;
   const outgoing = slot(data);
   const incoming = archive[next.owner] ?? slot({});
+  incoming[K.SETTINGS_QUEUE] ??= null;
   const guest = old.owner.startsWith('anonymous:');
   const legacy = data[K.TRACKING_LEGACY] as LegacyData;
   const currentSettings = data[K.SETTINGS] as ExtensionSettings | undefined;
-  const settings = currentSettings ?? DEFAULT_SETTINGS;
+  const settings = { ...DEFAULT_SETTINGS, ...currentSettings };
   const custom = data[K.CUSTOM_SITES] as CustomSitesState | undefined;
   if (custom) {
     outgoing[K.CUSTOM_SITES] = custom.names;
@@ -266,18 +268,22 @@ export async function planTrackingChange(id: number | null, patch: Slot): Promis
     delete incoming[K.CUSTOM_SITES];
   }
   if (currentSettings) {
-    const goals = (s: ExtensionSettings) => ({
-      dailyGoalMinutes: s.dailyGoalMinutes,
-      dailyGoals: s.dailyGoals,
-      dailyGoalsTouched: s.dailyGoalsTouched,
-      targetStartTimes: s.targetStartTimes,
-      stretchGoalsEnabled: s.stretchGoalsEnabled
-    });
-    outgoing[K.SETTINGS] = goals(settings);
-    const previousGoals = incoming[K.SETTINGS] as Partial<ExtensionSettings> | undefined;
+    outgoing[K.SETTINGS] = accountPreferences(settings);
+    const previousPreferences = incoming[K.SETTINGS] as Partial<ExtensionSettings> | undefined;
+    if (guest) {
+      const firstLogin = !Object.keys(archive).length && !accountMarks.some(key => data[key])
+        && !Object.keys(legacy.retained).length;
+      const selected = guestSettingsQueue(settings, outgoing[K.SETTINGS_QUEUE], firstLogin);
+      const queued = incoming[K.SETTINGS_QUEUE] as SettingsQueue | null;
+      for (const key of guestFields) {
+        if (selected[key] && !queued?.[key]) delete previousPreferences?.[key];
+      }
+      incoming[K.SETTINGS_QUEUE] = { ...selected, ...queued };
+      delete outgoing[K.SETTINGS_QUEUE];
+    }
     patch[K.SETTINGS] = {
       ...settings, ...patch[K.SETTINGS] as ExtensionSettings,
-      ...goals(guest ? settings : DEFAULT_SETTINGS), ...previousGoals
+      ...accountPreferences(guest ? settings : DEFAULT_SETTINGS), ...previousPreferences
     };
     delete incoming[K.SETTINGS];
   }

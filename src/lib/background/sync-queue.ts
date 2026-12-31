@@ -7,6 +7,9 @@ import { asRecord, freshSyncState, normalizeEntrySync, selectSyncEntries, retryD
 import type { SyncOutcome } from '../sync-policy';
 import { isCredentialStillCurrent, isContextStillCurrent, type ServerRequestContext } from '../server-cache';
 import { markSecondCopy } from '../second-copy';
+import { foldIntoServerEntries, readMergeRules, waitsForServerCheck } from './pending-fold';
+import { statsWithRetag } from './stats-managers';
+import { withStatsUpdate } from './stats-snapshot';
 
 export type SyncMetric = 'sync_legacy_stranded' | 'sync_legacy_recovered' | 'sync_entry_blocked';
 export type SyncCounts = Partial<Record<Platform, Partial<Record<SyncMetric, number>>>>;
@@ -100,7 +103,7 @@ export async function prepareSyncQueue(): Promise<void> {
   });
 }
 
-export async function reserveSyncAttempts(context: ServerRequestContext, internal = false): Promise<{ attempts: SyncAttempt[]; single: boolean; deferredUntil: number }> {
+export async function reserveSyncAttempts(context: ServerRequestContext, internal = false, serverIds?: Set<string>): Promise<{ attempts: SyncAttempt[]; single: boolean; deferredUntil: number }> {
   return withStorageLock(async () => {
     if (!await isContextStillCurrent(context) || !await isCredentialStillCurrent(context)) {
       return { attempts: [], single: false, deferredUntil: 0 };
@@ -112,8 +115,13 @@ export async function reserveSyncAttempts(context: ServerRequestContext, interna
     await normalizeQueue(pending, state, now);
     const single = state.singleUntil > now;
     const deferredUntil = Math.max(state.serverNotBefore, internal ? 0 : state.notBefore);
-    const owned = pending.filter(e => e.trackingOwner === `account:${context.ownerUserId}`
-      && (e.duration_min >= 1 || e.platform === 'ttu' || e.platform === 'mokuro'));
+    const rules = await readMergeRules();
+    const moves = rules.enabled && serverIds && deferredUntil <= now ? foldIntoServerEntries(pending, serverIds, rules.dayStartHour) : [];
+    if (moves.length) {
+      await withStatsUpdate(async () => browser.storage.local.set({ [STORAGE_KEYS.PENDING]: pending, [STORAGE_KEYS.STATS]: await statsWithRetag(moves) }));
+    }
+    const owned = pending.filter(e => e.trackingOwner === `account:${context.ownerUserId}` && e.duration_min >= 1
+      && (serverIds || !rules.enabled || !waitsForServerCheck(pending, e, rules.dayStartHour, now)));
     const selected = deferredUntil > now ? [] : selectSyncEntries(owned, now, single ? 3 : 50);
     const attempts = selected.map(entry => {
       const previous = structuredClone(entry);

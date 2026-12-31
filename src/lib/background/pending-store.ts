@@ -6,7 +6,7 @@ import { readSyncPending } from './sync-queue';
 import { shouldSkipYoutubeMusic } from '../youtube-music';
 import { updateBadge } from '../badge-service';
 import { attentionRetagBefore, statsWithEntry, type AttentionRetagMove } from './stats-managers';
-import { findMergeTarget, applyMergeUpdate } from './pending-merge';
+import { findMergeTarget, applyMergeUpdate, neverConfirmed } from './pending-merge';
 
 interface PendingStoreDeps {
   loadSettings: () => Promise<ExtensionSettings>;
@@ -30,7 +30,8 @@ export async function storePendingEntry(
       if (!bypassMusicSkip && shouldSkipYoutubeMusic(entry, settings)) return 'skipped';
       if (settings.mergeSameDaySessions) {
         const dsh = settings.dayStartHour || 0;
-        const mergeTarget = findMergeTarget(pending, entry, dsh);
+        // the upload folds into server entries
+        const mergeTarget = findMergeTarget(pending.filter(neverConfirmed), entry, dsh);
         if (mergeTarget) {
           const before = attentionRetagBefore(mergeTarget);
           applyMergeUpdate(mergeTarget, entry);

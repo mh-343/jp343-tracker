@@ -212,8 +212,7 @@ function initSpotifyFilterChips(): void {
       } else {
         types.push(type);
       }
-      settings.spotifyContentTypes = types;
-      await browser.runtime.sendMessage({ type: 'UPDATE_SETTINGS', settings });
+      await browser.runtime.sendMessage({ type: 'UPDATE_SETTINGS', settings: { spotifyContentTypes: types }, trackingRevision: pageRevision() });
       chip.classList.toggle('active', !isActive);
     });
   });
@@ -699,7 +698,7 @@ document.getElementById('btnJpFilter')?.addEventListener('click', async () => {
     if (!response.success) return;
     const settings = response.data.settings as ExtensionSettings;
     settings.hideNonJapanese = !settings.hideNonJapanese;
-    await browser.runtime.sendMessage({ type: 'UPDATE_SETTINGS', settings });
+    await browser.runtime.sendMessage({ type: 'UPDATE_SETTINGS', settings: { hideNonJapanese: settings.hideNonJapanese }, trackingRevision: pageRevision() });
     hideNonJapanese = settings.hideNonJapanese;
     updateJpFilterDisplay(hideNonJapanese);
   } catch (error) {
