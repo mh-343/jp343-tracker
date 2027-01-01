@@ -1,11 +1,10 @@
 import type { GsmGame } from './api';
 import type { GsmLine, GsmSession } from './rule';
-import { gsmWireTimes, sha256Hex } from './rule';
+import { gsmWireTimes, MIN_SESSION_SECONDS, sha256Hex } from './rule';
 
 export const MAX_CALL_DAYS = 16;
 export const MAX_CALL_SESSIONS = 600;
 export const MAX_CALL_GAMES = 2000;
-const MIN_SESSION_SECONDS = 60;
 const MAX_SESSION_SECONDS = 86400;
 const MAX_SESSION_LINES = 1000000;
 const MAX_SESSION_CHARS = 1000000;
@@ -30,6 +29,8 @@ export interface WireSession {
   lines_kana: number;
   // left out when unknown or invalid
   chars?: number;
+  // id of the part before the season start
+  continues?: string;
 }
 
 export interface WireDay {
@@ -158,6 +159,7 @@ export function planGsmDays(sessions: GsmSession[], lines: GsmLine[], days: stri
         start_utc: utcString(times.startUtc), end_utc: utcString(times.endUtc), duration_seconds: times.durationSeconds,
         lines_script: session.linesScript, lines_kana: session.linesKana,
         ...(isValidGsmChars(session.chars) ? { chars: session.chars } : {}),
+        ...(session.continues ? { continues: session.continues } : {}),
       };
       if (precheckSession(entry, times.startUtc, times.endUtc, dayStart, dayEnd, window, gameUuids, seen)) wire.push(entry);
       else plan.rejected++;

@@ -2,6 +2,7 @@ import type { TrackingSession, VideoState, PendingEntry, Platform, ActivityType,
 import { PLATFORM_ACTIVITY_TYPE, SENSOR_VERSION, activityAllowsPassive } from '../types';
 import { countersToEntryFields, flushAttentionHold, focusMajorityIsPassive } from './attention';
 import { sessionStartTime } from './late-start';
+import { seasonStartBetween } from './season-boundary';
 
 const DEBUG_MODE = import.meta.env.DEV;
 const log = DEBUG_MODE ? console.log.bind(console) : (..._args: unknown[]) => {};
@@ -104,9 +105,34 @@ export function sessionEntry(session: TrackingSession): PendingEntry {
   return entry;
 }
 
+// Ends the part before a season start and keeps the session running.
+// runningMs: time since lastUpdate that is not in accumulatedMs yet
+export function splitAtSeasonStart(session: TrackingSession, now: number, runningMs = 0): PendingEntry | null {
+  const start = seasonStartBetween(session.startTime, now);
+  if (start === null) return null;
+  const before = Math.min(runningMs, Math.max(0, start - session.lastUpdate));
+  session.accumulatedMs += before;
+  session.lastUpdate += before;
+  // too short to be saved alone: it moves over as a whole
+  if (session.accumulatedMs < 60000) {
+    session.startTime = start;
+    return null;
+  }
+  const entry = sessionEntry(session);
+  session.previousIds = [...new Set([session.id, ...(session.previousIds ?? [])])];
+  session.id = generateId();
+  session.startTime = session.isActive ? start : now;
+  session.accumulatedMs = 0;
+  session.attnCounters = undefined;
+  session.attnHold = undefined;
+  session.attnLast = undefined;
+  return entry;
+}
+
 export class TimeTracker {
   private session: TrackingSession | null = null;
   private isInAd: boolean = false;
+  onSeasonSplit: ((entry: PendingEntry) => void) | null = null;
 
   constructor() {
     setInterval(() => this.tick(), 1000);
@@ -116,6 +142,7 @@ export class TimeTracker {
     const now = Date.now();
 
     if (this.session && this.session.url === videoState.url) {
+      this.splitOnResume(now);
       this.session.isActive = true;
       this.session.isPaused = false;
       this.session.lastUpdate = now;
@@ -198,6 +225,7 @@ export class TimeTracker {
 
   resumeSession(): void {
     if (this.session && this.session.isPaused) {
+      this.splitOnResume(Date.now());
       this.session.isActive = true;
       this.session.isPaused = false;
       this.session.lastUpdate = Date.now();
@@ -275,6 +303,19 @@ export class TimeTracker {
     }
   }
 
+  splitAtSeasonStart(now: number, runningMs = 0): void {
+    if (!this.session) return;
+    const entry = splitAtSeasonStart(this.session, now, runningMs);
+    if (entry) this.onSeasonSplit?.(entry);
+  }
+
+  // a part cut while paused begins when playing goes on, the same moment in every copy of the extension
+  private splitOnResume(now: number): void {
+    this.splitAtSeasonStart(now);
+    const session = this.session;
+    if (session?.isPaused && session.accumulatedMs === 0 && session.previousIds?.length) session.startTime = now;
+  }
+
   private tick(): void {
     if (!this.session || !this.session.isActive || this.isInAd) return;
     if (this.session.platform !== 'generic') return;
@@ -283,8 +324,11 @@ export class TimeTracker {
     const now = Date.now();
     const delta = now - this.session.lastUpdate;
 
-    if (delta > 0 && delta < 5000) {
-      this.session.accumulatedMs += delta;
+    const counts = delta > 0 && delta < 5000;
+
+    this.splitAtSeasonStart(now, counts ? delta : 0);
+    if (counts) {
+      this.session.accumulatedMs += now - this.session.lastUpdate;
     }
 
     this.session.lastUpdate = now;

@@ -5,7 +5,7 @@ import type { MpchcState } from '../mpchc';
 import { emptyMpchcState, MPCHC_ORIGINS } from '../mpchc';
 import { withStorageLock } from '../storage-lock';
 import { readMpchc } from './mpchc-connect';
-import { advanceMpchcSession, isMpchcEnded, mpchcEntry, startMpchcSession, MPCHC_PERIOD_MINUTES } from './mpchc-session';
+import { advanceMpchcSession, isMpchcEnded, mpchcEntry, splitMpchcAtSeasonStart, startMpchcSession, MPCHC_PERIOD_MINUTES } from './mpchc-session';
 
 export const MPCHC_ALARM = 'jp343-mpchc-probe';
 const BACKOFF_FAILURES = 8;
@@ -105,7 +105,18 @@ async function poll(): Promise<void> {
   state.status = snapshot ? (snapshot.state === 2 ? 'playing' : snapshot.state === 1 && !isMpchcEnded(snapshot) ? 'paused' : 'idle') : status;
   if (state.session && snapshot?.file && snapshot.file !== state.session.file) await finalize(state);
   if (state.session) {
-    if (advanceMpchcSession(state.session, snapshot, now, mpchcPeriodMinutes())) await finalize(state);
+    const last = { ...state.session };
+    const over = advanceMpchcSession(state.session, snapshot, now, mpchcPeriodMinutes());
+    const split = await splitMpchcAtSeasonStart(state.session, last, now);
+    if (state.revision !== trackingScope().revision) return;
+    state.session = split.session;
+    if (split.entry) {
+      // both in one write, so neither part can get lost
+      state.outbox = { ...split.entry, trackingOwner: trackingScope().owner };
+      await persist(state);
+      await drain(state);
+    }
+    if (over) await finalize(state);
   } else if (snapshot?.state === 2 && snapshot.file) {
     state.session = startMpchcSession(snapshot, now);
   }

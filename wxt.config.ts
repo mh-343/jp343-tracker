@@ -57,7 +57,7 @@ export default defineConfig({
 
   manifest: ({ manifestVersion }) => ({
     name: 'jp343 Track Your Japanese Immersion',
-    version: '2.20.0',
+    version: '2.20.1',
     description: 'Automatically track time spent watching Japanese videos, listening to podcasts and reading books or manga. No account needed.',
 
     browser_specific_settings: {

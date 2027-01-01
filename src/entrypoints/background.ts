@@ -3,7 +3,7 @@ import type { SettingsQueue } from '../types';
 import { setSkippedMusic } from '../lib/background/skipped-music';
 import { bindTrackingTransition } from '../lib/background/auth-recovery';
 import { initializeTracking, planTrackingChange, trackingScope, pruneTrackingCache, withTrackingOperation } from '../lib/background/tracking-store';
-import { tracker, sessionEntry } from '../lib/time-tracker';
+import { tracker, sessionEntry, splitAtSeasonStart } from '../lib/time-tracker';
 import { createEntrySync } from '../lib/background/entry-sync';
 import { syncDiagnosticsAllowed as isDiagnosticsAllowed, acknowledgeSyncCounts } from '../lib/background/sync-queue';
 import { maybeFireStreakRiskNotification } from '../lib/background/streak-notification';
@@ -521,6 +521,8 @@ export default defineBackground(() => {
     if (alarm.name === 'jp343-check') return withTrackingOperation(async () => {
       const session = tracker.getCurrentSession();
       if (session) {
+        // a playing tab is cut with its next delta
+        if (session.isPaused || Date.now() - session.lastUpdate > 30_000) tracker.splitAtSeasonStart(Date.now());
         await saveSessionState(session);
         log('[JP343] Periodic save - Session saved:', session.title, Math.round(session.accumulatedMs / 1000), 's');
 
@@ -540,7 +542,23 @@ export default defineBackground(() => {
     });
   });
 
+  let seasonPart: PendingEntry | null = null;
+  tracker.onSeasonSplit = entry => {
+    seasonPart = entry;
+    void saveSessionState(tracker.getCurrentSession());
+  };
+
+  // false: the stored session still holds the old part, keep it
+  async function saveSeasonPart(): Promise<boolean> {
+    const part = seasonPart;
+    if (!part) return true;
+    if (await savePendingEntry(part) === 'error' && part.trackingOwner === trackingScope().owner) return false;
+    if (seasonPart === part) seasonPart = null;
+    return true;
+  }
+
   async function saveSessionState(session: TrackingSession | null): Promise<void> {
+    if (!await saveSeasonPart()) return;
     try {
       await withStorageLock(async () => {
         if (tracker.getCurrentSession() !== session) return;
@@ -664,6 +682,11 @@ export default defineBackground(() => {
     }
 
     if (savedSession.trackingOwner !== trackingScope().owner) return;
+    const now = Date.now();
+    const gap = now - savedSession.lastUpdate;
+    const timerRuns = savedSession.platform === 'generic' && !savedSession.customSiteHost && savedSession.isActive && !savedSession.isPaused;
+    const seasonPart = splitAtSeasonStart(savedSession, now, timerRuns && gap > 0 && gap < MAX_RESTORE_AGE_MS ? gap : 0);
+    if (seasonPart && await savePendingEntry(seasonPart) === 'error') throw new Error('Session recovery failed');
     const sessionAge = Date.now() - savedSession.lastUpdate;
 
     if (sessionAge < MAX_RESTORE_AGE_MS) {
@@ -680,6 +703,7 @@ export default defineBackground(() => {
           log('[JP343] Recovery: Manual session gap compensation:', Math.round(sessionAge / 1000), 's');
         }
         tracker.restoreSession(savedSession);
+        if (seasonPart) await saveSessionState(tracker.getCurrentSession());
         log('[JP343] Recovery: Generic session restored (age:', Math.round(sessionAge / 1000), 's)');
         scheduleStatusBadgeUpdate();
         return;

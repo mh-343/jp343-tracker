@@ -16,6 +16,8 @@ export interface GsmLocalSession {
   end?: number;
   seconds: number;
   state: GsmLocalState;
+  // hidden because this earlier part was deleted
+  deletedWith?: string;
 }
 
 export interface GsmStatSource {
@@ -58,6 +60,7 @@ function isLocalSession(value: unknown): value is GsmLocalSession {
   return typeof value.dbId === 'string' && typeof value.game === 'string'
     && Number.isFinite(value.start) && Number.isFinite(value.seconds)
     && (value.end === undefined || Number.isFinite(value.end))
+    && (value.deletedWith === undefined || typeof value.deletedWith === 'string')
     && (value.state === 'live' || value.state === 'deleted' || value.state === 'server_deleted');
 }
 
@@ -145,7 +148,13 @@ export function reconcileLocalDays(store: GsmLocalStore, days: PlannedDay[], ctx
       const fresh: GsmLocalSession = {
         dbId: ctx.dbId, game: wire.game_uuid, start: wireSeconds(wire.start_utc), end: wireSeconds(wire.end_utc),
         seconds: wire.duration_seconds, state: old?.state ?? 'live',
+        ...(old?.deletedWith ? { deletedWith: old.deletedWith } : {}),
       };
+      const earlier = !old && wire.continues ? next.sessions[wire.continues] : undefined;
+      if (earlier && earlier.state !== 'live') {
+        fresh.state = earlier.state;
+        if (earlier.state === 'deleted') fresh.deletedWith = wire.continues;
+      }
       if (old && sameSession(old, fresh)) continue;
       next.sessions[sid] = fresh;
       changed = true;
@@ -197,12 +206,17 @@ export function setGsmLocalState(store: GsmLocalStore, sessionId: string, from: 
   const session = store.sessions[sessionId];
   if (!session || session.state !== from) return null;
   const next = copyStore(store);
-  next.sessions[sessionId] = { ...session, state: to };
-  const entry = gsmStatEntry(sessionId, session, next.games[session.game]);
+  const entries: PendingEntry[] = [];
+  for (const [sid, part] of Object.entries(store.sessions)) {
+    if (sid !== sessionId && !(to === 'live' && part.deletedWith === sessionId && part.state === from)) continue;
+    next.sessions[sid] = { ...part, state: to };
+    delete next.sessions[sid].deletedWith;
+    entries.push(gsmStatEntry(sid, part, next.games[part.game]));
+  }
   return {
     store: next,
-    add: to === 'live' ? [entry] : [],
-    subtract: from === 'live' ? [entry] : [],
+    add: to === 'live' ? entries : [],
+    subtract: from === 'live' ? entries : [],
     changed: true,
   };
 }

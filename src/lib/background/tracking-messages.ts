@@ -498,6 +498,7 @@ export async function handleTrackingMessage(
         if (tracker.addDelta(delta) && 'attention' in message) {
           applyAttentionSample(message.attention, delta);
         }
+        tracker.splitAtSeasonStart(Date.now());
         await context.saveSessionState(tracker.getCurrentSession());
         scheduleStatusBadgeUpdate();
       }
@@ -570,7 +571,8 @@ export async function handleTrackingMessage(
       }
       await context.saveSessionState(null);
       scheduleStatusBadgeUpdate();
-      return { success: true, saved: !!entry };
+      // the part before a season start is saved already
+      return { success: true, saved: !!entry || !!sessionBeforeStop?.previousIds?.length };
     }
 
     case 'PAUSE_SESSION': {

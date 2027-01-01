@@ -1,6 +1,7 @@
 import type { PendingEntry } from '../../types';
 import type { MpchcSession, MpchcSnapshot } from '../mpchc';
 import { generateProjectId } from '../time-tracker';
+import { seasonStartBetween } from '../season-boundary';
 
 export const MPCHC_PERIOD_MINUTES = 0.5;
 // paused this close to the end counts as finished
@@ -47,4 +48,25 @@ export function advanceMpchcSession(session: MpchcSession, snapshot: MpchcSnapsh
   if (snapshot) session.lastPosition = snapshot.position;
   // over when stopped, closed, unreachable or paused at the end
   return !playing && (snapshot?.state !== 1 || isMpchcEnded(snapshot));
+}
+
+// Call after advanceMpchcSession. before: the same session as of the previous poll.
+// Ends the part before a season start, the returned session goes on.
+export async function splitMpchcAtSeasonStart(
+  session: MpchcSession, before: MpchcSession, now: number
+): Promise<{ entry: PendingEntry | null; session: MpchcSession }> {
+  const start = seasonStartBetween(session.startedAt, now);
+  if (start === null) return { entry: null, session };
+  const counted = session.accumulatedMs - before.accumulatedMs;
+  const old = { ...session, accumulatedMs: before.accumulatedMs + Math.min(counted, Math.max(0, start - before.lastPollAt)) };
+  const entry = await mpchcEntry(old);
+  // too short to be saved alone: it moves over as a whole
+  if (!entry) return { entry: null, session: { ...session, startedAt: start } };
+  return {
+    entry,
+    session: {
+      ...session, id: `ext_${crypto.randomUUID()}`, startedAt: session.lastPlaying ? start : now,
+      accumulatedMs: session.accumulatedMs - old.accumulatedMs,
+    },
+  };
 }

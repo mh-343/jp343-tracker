@@ -4,6 +4,7 @@ import { getLocalDateString } from '../format-utils';
 import { readerForPlatform } from '../reader-sources';
 import { resetEntrySync } from '../sync-policy';
 import { focusMajorityIsPassive, hasAttentionCounters } from '../attention';
+import { sameSeason } from '../season-boundary';
 
 // measured and old entries never mix
 function sameAttentionKind(a: PendingEntry, b: PendingEntry): boolean {
@@ -26,7 +27,8 @@ export function findMergeTarget(
     (isReaderEntry || e.project === entry.project) &&
     e.duration_min + entry.duration_min <= MAX_ENTRY_MIN &&
     sameAttentionKind(e, entry) &&
-    getLocalDateString(new Date(e.date), dayStartHour) === entryDay
+    getLocalDateString(new Date(e.date), dayStartHour) === entryDay &&
+    sameSeason(Date.parse(e.date), Date.parse(entry.date))
   );
 }
 
